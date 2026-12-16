@@ -33,6 +33,14 @@ def predict_topk(S: np.ndarray, k: int) -> sp.csr_matrix:
                          shape=S.shape)
 
 
+def _topk_order(S: np.ndarray, k: int) -> np.ndarray:
+    """Column indices of the k highest scores per row, sorted descending (O(n*L) via argpartition)."""
+    k = min(k, S.shape[1])
+    part = np.argpartition(-S, k - 1, axis=1)[:, :k]
+    sub = np.take_along_axis(S, part, axis=1)
+    return np.take_along_axis(part, np.argsort(-sub, axis=1), axis=1)
+
+
 def _micro_f1(tp: int, n_pred: int, n_true: int) -> float:
     return 2 * tp / (n_pred + n_true) if (n_pred + n_true) else 0.0
 
@@ -60,7 +68,7 @@ def tune_topk(S: np.ndarray, Y: sp.csr_matrix, k_max: int = 30) -> Dict:
     """Best fixed number of tags per article by micro-F1."""
     Yd = Y.toarray().astype(bool)
     k_max = min(k_max, S.shape[1])
-    order = np.argsort(-S, axis=1)[:, :k_max]
+    order = _topk_order(S, k_max)
     hits = np.take_along_axis(Yd, order, axis=1).cumsum(axis=1)
     n_true = int(Yd.sum())
     n = S.shape[0]
@@ -72,7 +80,7 @@ def tune_topk(S: np.ndarray, Y: sp.csr_matrix, k_max: int = 30) -> Dict:
 def precision_recall_at_k(S: np.ndarray, Y: sp.csr_matrix, ks=(1, 5, 10, 20)) -> Dict[str, float]:
     Yd = Y.toarray().astype(bool)
     kmax = min(max(ks), S.shape[1])
-    order = np.argsort(-S, axis=1)[:, :kmax]
+    order = _topk_order(S, kmax)
     hits = np.take_along_axis(Yd, order, axis=1).cumsum(axis=1)
     n_rel = np.maximum(Yd.sum(axis=1), 1)
     out = {}

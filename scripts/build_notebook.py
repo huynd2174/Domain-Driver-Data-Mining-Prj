@@ -23,6 +23,9 @@ PKG = ROOT / "src" / "vnnews"
 
 def embed_cell() -> str:
     files = {p.name: p.read_text(encoding="utf-8") for p in sorted(PKG.glob("*.py"))}
+    # ship the stopword list with the embedded package so the n-gram EDA works on Kaggle
+    for sw in ("vietnamese-stopwords.txt", "vietnamese-stopwords-dash-custom.txt"):
+        files[sw] = (ROOT / "vietnamese-stopwords" / sw).read_text(encoding="utf-8")
     payload = json.dumps(files, ensure_ascii=False)
     return (
         "# Fallback for a stand-alone upload: recreate the `vnnews` package if it is not importable.\n"

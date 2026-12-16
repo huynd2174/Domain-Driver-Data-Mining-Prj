@@ -1,75 +1,80 @@
 # %% [markdown]
 # # Vietnamese News Analytics and Multi-label Tag Classification
 #
-# **Author:** Duc Huy Nguyen (with the original 2024 course team: Phung Khoi Nguyen, Nguyen Duc Manh)
-# **Course origin:** Domain-Driven Data Mining, VNU University of Engineering and Technology (Dec 2024)
-# **This notebook:** end-to-end, CPU-only, runs with *Run All* on Kaggle or locally.
+# **Author:** Duc Huy Nguyen. **Original project (Dec 2024):** Phung Khoi Nguyen, Nguyen Duc Manh,
+# Nguyen Duc Huy, course *Domain-Driven Data Mining*, VNU University of Engineering and Technology.
+# **This notebook (Dec 2026):** upgrade of the team's pipeline; CPU-only, runs with *Run All* on Kaggle.
 #
 # ## 1. Project overview
 #
-# Vietnamese online newspapers attach roughly twenty editor-written keyword tags to every article
-# ("giá vàng", "liên bang nga", "điểm chuẩn", ...). Tags drive topic pages, related-article widgets,
-# search and recommendation, but writing them by hand is slow and inconsistent.
+# Vietnamese online newspapers attach about twenty editor-written keyword tags to every article
+# ("giá vàng", "liên bang nga", "điểm chuẩn", ...). The 2024 course project trained models that read an
+# article and predict its tags (multi-label classification over the 6,704 most frequent tags).
 #
-# This notebook treats tag assignment as an **extreme multi-label classification** problem:
-# given the article body, predict its set of tags. It
+# This notebook **starts from the original code and builds on it**:
 #
-# 1. profiles the corpus (quality, duplicates, length, tag long tail, co-occurrence, n-grams, topics);
-# 2. builds a leakage-safe train / validation / test protocol;
-# 3. benchmarks a dummy baseline, Naive Bayes, Logistic Regression, Linear SVM, kNN tag voting,
-#    an extractive lexical tagger and a hybrid;
-# 4. tunes decision thresholds **on validation only** and scores the test split once;
-# 5. analyses errors per label, per frequency bucket and per document.
+# | Part | What it does | Source in the original repo |
+# |---|---|---|
+# | A. Original pipeline, re-run | duplicate/single-sentence filtering, VnCoreNLP/underthesea word segmentation with the team's custom stopwords, tag analysis, 6,704-tag vocabulary, TF-IDF(100k) + One-vs-Rest SGD and Logistic Regression, original metrics | `train_data_preprocessed.ipynb`, `dataset_analysis.ipynb`, `sol_with_ml.ipynb` |
+# | B. Data audit | what the original filtering missed (normalised duplicates, conflicting tags) and how much of it leaks across the original split | new |
+# | C. Extended EDA | length, long tail, coverage, co-occurrence, extractiveness, n-grams, K-Means clusters (the original clustering, now interpreted) | extends `dataset_analysis.ipynb` |
+# | D. Fixed protocol + new models | same preprocessed text and same models, but de-duplicated split, train-only vocabulary, validation-tuned thresholds; plus Naive Bayes, Linear SVM, kNN tag voting, lexical matcher, hybrid | fixes `sol_with_ml.ipynb`, `sol_with_cnn_*.ipynb` |
+# | E. Error analysis | per-label, per-frequency, per-article, near-duplicate leakage | new |
+#
+# The team's CNN (`sol_with_cnn_ver1.ipynb`) needs a GPU; it is re-implemented with the same
+# architecture and the fixed protocol in `01_gpu_deep_learning.ipynb`.
 #
 # ## 2. Business context
 #
-# For a newsroom the useful output is a short, ranked list of tag *suggestions* that an editor accepts or
-# rejects. Two numbers matter: how many suggestions are right (precision) and how many of the editor's
-# tags we recover (recall). A model that is right on frequent tags but never proposes rare ones is of
-# limited use, so macro-F1 and per-frequency-bucket results are reported next to micro-F1.
+# For a newsroom the useful output is a short ranked list of tag *suggestions* that an editor accepts or
+# rejects: precision says how many suggestions are right, recall how many of the editor's tags are
+# recovered. A model that only learns frequent tags is of limited use, so macro-F1 and results per tag
+# frequency are reported next to micro-F1.
 #
 # ## 3. Research questions
 #
-# 1. What does the tag space look like, and how much of it can a fixed label vocabulary cover?
-# 2. How often do editor tags appear verbatim in the article text?
-# 3. Which classical model family works best for this label space under a fair protocol?
-# 4. How much does tuning the decision threshold on validation data matter compared with a default 0.5?
+# 1. Can the 2024 results be reproduced from the original code?
+# 2. How much do duplicates and the evaluation protocol change the picture?
+# 3. What does the tag space look like, and how extractive are editor tags?
+# 4. Which model family works best under a fair protocol, and how much does threshold tuning matter?
 # 5. Where and why do the models fail?
 
 # %% [markdown]
 # ## 4. Dataset description
 #
-# | File | Rows (raw) | Columns | Use |
+# | File | Rows | Columns | Source |
 # |---|---|---|---|
-# | `articles_training.tsv` | 99,850 | `content`, `tags` (comma-separated) | all labelled experiments |
-# | `articles_testing.tsv` | 43,903 | `content` only | unlabelled course leaderboard set; used here only for inference demo |
+# | `articles_training.tsv` | 99,850 | `content`, `tags` (comma-separated) | course dataset, public on Kaggle as `phngkhinguyn/dddm-dataset-public` (ODbL) |
+# | `articles_testing.tsv` | 43,903 | `content` | unlabelled course leaderboard set (optional) |
 #
-# The data was provided by the course for a class competition; it is **not redistributed in this
-# repository**. Attach it on Kaggle as a private dataset (see `docs/kaggle_guide.md`) or place the files in
-# `data/raw/`.
+# Attach the Kaggle dataset (see `docs/kaggle_guide.md`) or put the file in `data/raw/`.
 
 # %% [markdown]
 # ## 5. Environment setup
 #
-# Only libraries that ship with the Kaggle Python image are required (numpy, pandas, scipy,
-# scikit-learn, matplotlib). `FAST_MODE` runs the whole pipeline on a sample in a few minutes to check
-# that everything works; the reported results use `FAST_MODE = False`.
+# Core libraries ship with the Kaggle image. The original preprocessing needs a Vietnamese word
+# segmenter: the team used VnCoreNLP (Java server) with **underthesea** as fallback. The setup cell
+# installs underthesea when internet is enabled; otherwise it tries pyvi, and as a last resort keeps
+# syllables (the run log states which one was used).
 
 # %%
-import os, sys, json, time, random, warnings
+import os, sys, json, time, random, warnings, subprocess, importlib
 from pathlib import Path
 
-FAST_MODE = os.environ.get("VNNEWS_FAST", "0") == "1"   # set True for a quick smoke run
+FAST_MODE = os.environ.get("VNNEWS_FAST", "0") == "1"   # True: quick smoke run on a sample
 SEED = 42
-TOP_K_LABELS = 1000 if FAST_MODE else 3000              # label vocabulary size (most frequent train tags)
-SAMPLE_DOCS = 12000 if FAST_MODE else None              # None = use every article
-N_JOBS = -1
+SAMPLE_DOCS = 6000 if FAST_MODE else None
+TOP_K_LABELS = 500 if FAST_MODE else 6704              # 6,704 = the original label space
+N_JOBS = os.cpu_count() or 4
 
 random.seed(SEED)
 os.environ["PYTHONHASHSEED"] = str(SEED)
-warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore")
 
-# Make the `vnnews` package importable: repository checkout first, embedded copy as a fallback
+if importlib.util.find_spec("underthesea") is None and not FAST_MODE:
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "underthesea"], capture_output=True, text=True)
+    print("pip install underthesea ->", "ok" if r.returncode == 0 else r.stderr[-300:])
+
 for cand in [Path.cwd() / "src", Path.cwd().parent / "src", Path("/kaggle/working/src")]:
     if (cand / "vnnews").exists():
         sys.path.insert(0, str(cand))
@@ -84,92 +89,184 @@ import pandas as pd
 import scipy.sparse as sp
 import matplotlib.pyplot as plt
 from collections import Counter
+from sklearn import metrics
+from sklearn.model_selection import train_test_split
 from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer
-from sklearn.linear_model import LogisticRegression
+from sklearn.multiclass import OneVsRestClassifier
+from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.naive_bayes import MultinomialNB
 from sklearn.svm import LinearSVC
-from sklearn.decomposition import NMF
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+from sklearn.preprocessing import MultiLabelBinarizer
 
 import vnnews
-from vnnews import data_loader, dataset, labels as lab, text as vtext, evaluation as ev, models as M, viz
+from vnnews import data_loader, dataset, labels as lab, text as vtext, evaluation as ev, models as M, viz, legacy
 
 np.random.seed(SEED)
 viz.set_style()
 OUT = data_loader.output_dir()
 FIG = OUT / "figures"; FIG.mkdir(exist_ok=True)
 MET = OUT / "metrics"; MET.mkdir(exist_ok=True)
-print("vnnews", vnnews.__version__, "| FAST_MODE =", FAST_MODE, "| outputs ->", OUT.resolve())
+SEG_NAME, _ = legacy.get_segmenter()
+print("vnnews", vnnews.__version__, "| FAST_MODE =", FAST_MODE, "| segmenter =", SEG_NAME, "| cpus =", N_JOBS)
 
 # %% [markdown]
 # ## 6. Data loading
-#
-# The loader searches `$VNNEWS_DATA_DIR`, `/kaggle/input/**` and `data/raw/` so no absolute path has to be
-# edited. Stopword lists ship with the repository (`vietnamese-stopwords/`); if they are not found the
-# notebook continues without stopword filtering in the n-gram analysis.
 
 # %%
 train_path = data_loader.find_training_file()
 test_path = data_loader.find_file(data_loader.TEST_FILE)
 assert train_path is not None, "articles_training.tsv not found - attach the dataset (see docs/kaggle_guide.md)"
 print("train file:", train_path); print("test file :", test_path)
-
 raw = data_loader.read_articles(train_path)
+if SAMPLE_DOCS:
+    raw = raw.sample(min(SAMPLE_DOCS, len(raw)), random_state=SEED).reset_index(drop=True)
 print(raw.shape)
 raw.head(3)
 
 # %%
-sw_path = data_loader.find_file("vietnamese-stopwords.txt",
-                                roots=("vietnamese-stopwords", "../vietnamese-stopwords", "/kaggle/input"))
-STOPWORDS = vtext.load_stopwords(sw_path) if sw_path else set()
-print(f"{len(STOPWORDS):,} stopwords loaded from {sw_path}")
+pkg_dir = str(Path(vnnews.__file__).parent)
+sw_roots = ("vietnamese-stopwords", "../vietnamese-stopwords", pkg_dir, "/kaggle/input")
+sw_custom_path = data_loader.find_file("vietnamese-stopwords-dash-custom.txt", roots=sw_roots)
+sw_plain_path = data_loader.find_file("vietnamese-stopwords.txt", roots=sw_roots)
+STOP_ORIGINAL = legacy.load_original_stopwords(sw_custom_path)    # used by the original preprocessing
+STOP_PLAIN = vtext.load_stopwords(sw_plain_path)                  # used only for n-gram EDA
+print(f"{len(STOP_ORIGINAL):,} original custom stopwords | {len(STOP_PLAIN):,} plain stopwords")
 
 # %% [markdown]
-# ## 7. Data quality assessment and 8. cleaning
+# # Part A. The original 2024 pipeline, re-run
 #
-# **What:** missing values, exact duplicates, duplicates after text normalisation, duplicates whose tag
-# lists disagree, and boiler-plate stubs.
-# **Why:** duplicated articles that land in both train and test inflate scores; the 2024 notebooks split
-# the data randomly *after* keeping such copies.
+# ## 7. Original data cleaning and preprocessing (`train_data_preprocessed.ipynb`)
 #
-# Cleaning merges each duplicate group into one article with the union of its tags and drops texts with
-# fewer than 20 words after cleaning.
+# Exactly as in the original notebook: check missing values, drop exact duplicate rows, drop articles
+# with a single sentence, then segment words, remove the custom stopwords and lower-case. Tags become
+# `lower_case_with_underscores`.
+
+# %%
+print("missing values:\n", raw.isna().sum().to_string())
+n_exact = int(raw.duplicated().sum())
+orig = raw.drop_duplicates(keep="first")
+t0 = time.perf_counter()
+orig = orig[orig["content"].map(legacy.is_paragraph)].reset_index(drop=True)
+print(f"exact duplicate rows dropped: {n_exact:,} | single-sentence articles dropped: "
+      f"{len(raw) - n_exact - len(orig):,} | remaining: {len(orig):,} ({time.perf_counter() - t0:.0f}s)")
 
 # %%
 t0 = time.perf_counter()
-clean, qrep = dataset.prepare(raw, min_words=20)
-print(f"prepared in {time.perf_counter() - t0:.1f}s")
-qrep.as_frame().to_csv(MET / "data_quality.csv", index=False)
-qrep.as_frame()
-
-# %%
-# what do the dropped stubs and the most repeated contents look like?
-vc = raw["content"].value_counts()
-print("Most repeated raw contents:")
-for txt, n in vc.head(5).items():
-    print(f"  {n:4d} x  {txt[:90]!r}")
-
-# %%
-if SAMPLE_DOCS and len(clean) > SAMPLE_DOCS:
-    clean = clean.sample(SAMPLE_DOCS, random_state=SEED).reset_index(drop=True)
-clean["split"] = dataset.split(clean, val_size=0.1, test_size=0.1, seed=SEED)
-clean["split"].value_counts()
+orig["preprocessed_content"] = legacy.preprocess_many(orig["content"], STOP_ORIGINAL, n_jobs=N_JOBS)
+orig["preprocessed_tags"] = orig["tags"].map(legacy.preprocess_tags)
+seg_time = time.perf_counter() - t0
+len_before = orig["content"].str.len().mean(); len_after = orig["preprocessed_content"].str.len().mean()
+print(f"segmentation ({SEG_NAME}) on {len(orig):,} articles: {seg_time / 60:.1f} min")
+print(f"average length before / after preprocessing: {len_before:,.1f} / {len_after:,.1f} characters "
+      f"(2024 notebook: 2,886.9 / 1,875.2)")
+orig[["preprocessed_content", "preprocessed_tags"]].head(3)
 
 # %% [markdown]
-# ## 9. Feature engineering (descriptive features)
-#
-# Per article: cleaned word count, number of tags, and the share of its tags that appear verbatim in the
-# cleaned text. The last one tells us how *extractive* the editors' tagging is.
+# ## 8. Original tag analysis (`dataset_analysis.ipynb`)
 
 # %%
+orig["tag_count"] = orig["tags"].map(lambda x: len(x.split(",")))
+tag_cv = CountVectorizer(tokenizer=lambda x: x.split(","), token_pattern=None)
+tag_bow = tag_cv.fit_transform(orig["tags"])
+tag_freq_all = np.asarray(tag_bow.sum(axis=0)).ravel()
+order_all = np.argsort(-tag_freq_all)
+print(f"articles: {tag_bow.shape[0]:,} | distinct tags: {tag_bow.shape[1]:,}")
+print(f"tags per article: min {orig.tag_count.min()}, mean {orig.tag_count.mean():.2f}, max {orig.tag_count.max()}")
+for thr in (2, 40, 60):
+    print(f"tags used >= {thr} times: {(tag_freq_all >= thr).sum():,}")
+covered = (tag_bow[:, order_all[:legacy.ORIGINAL_TOP_TAGS]].sum(axis=1).A1 > 0).mean()
+print(f"articles covered by the top {legacy.ORIGINAL_TOP_TAGS:,} tags: {covered:.3%} (2024 notebook: 99.847%)")
+
+# %% [markdown]
+# ## 9. Original modelling protocol (`sol_with_ml.ipynb`)
+#
+# Same code path as 2024: the 6,704 most common *preprocessed* tags counted on the whole dataset, a
+# 90/10 random split with `random_state=23`, `TfidfVectorizer(max_features=100000)` and
+# `OneVsRestClassifier(SGDClassifier())` / `OneVsRestClassifier(LogisticRegression())`, scored with
+# `predict()` (threshold 0.5 / sign of the decision function).
+#
+# **2024 reported results:** SGD micro-F1 0.214, macro-F1 0.084, samples-F1 0.171;
+# LR micro-F1 0.334, macro-F1 0.191, samples-F1 0.267.
+
+# %%
+all_tags = [t for tags in orig["preprocessed_tags"].str.split(",") for t in tags]
+common = set(t for t, _ in Counter(all_tags).most_common(TOP_K_LABELS))
+filtered = orig["preprocessed_tags"].str.split(",").map(lambda ts: [t for t in ts if t in common])
+mlb = MultiLabelBinarizer(sparse_output=True)
+Y_orig = mlb.fit_transform(filtered).tocsr()
+Xo_tr, Xo_te, Yo_tr, Yo_te, io_tr, io_te = train_test_split(
+    orig["preprocessed_content"], Y_orig, np.arange(len(orig)), test_size=legacy.ORIGINAL_TEST_SIZE,
+    random_state=legacy.ORIGINAL_SPLIT_SEED)
+vec_o = TfidfVectorizer(max_features=legacy.ORIGINAL_TFIDF_MAX_FEATURES)
+Xo_tr_v = vec_o.fit_transform(Xo_tr); Xo_te_v = vec_o.transform(Xo_te)
+
+def original_report(name, Y_true, Y_pred, fit_s):
+    return {"model": name, "subset_accuracy": metrics.accuracy_score(Y_true, Y_pred),
+            "samples_f1": metrics.f1_score(Y_true, Y_pred, average="samples", zero_division=0),
+            "macro_f1 (all labels)": metrics.f1_score(Y_true, Y_pred, average="macro", zero_division=0),
+            "micro_f1": metrics.f1_score(Y_true, Y_pred, average="micro", zero_division=0),
+            "hamming_loss": metrics.hamming_loss(Y_true, Y_pred), "fit_s": round(fit_s, 1)}
+
+repro = []
+for name, est in [("SGDClassifier (2024 config)", SGDClassifier(random_state=SEED)),
+                  ("LogisticRegression (2024 config)", LogisticRegression())]:
+    t0 = time.perf_counter()
+    clf = OneVsRestClassifier(est, n_jobs=N_JOBS).fit(Xo_tr_v, Yo_tr)
+    fit_s = time.perf_counter() - t0
+    repro.append(original_report(name, Yo_te, clf.predict(Xo_te_v), fit_s))
+    print(repro[-1])
+repro_df = pd.DataFrame(repro).set_index("model")
+repro_df["2024 reported micro_f1"] = [0.2141, 0.3340][: len(repro_df)]
+repro_df.to_csv(MET / "original_protocol_reproduction.csv")
+repro_df.round(4)
+
+# %% [markdown]
+# # Part B. Data audit: what the original filtering missed
+#
+# The original pipeline drops only rows where *both* content and tags are identical. Copies of the same
+# article with different tag lists, or with whitespace/case differences, survive. We fingerprint the
+# cleaned text (lower-case, NFC, canonical tone marks, punctuation removed) and check how many test
+# articles in the original split have an identical copy in its training part.
+
+# %%
+orig["text"] = orig["content"].map(vtext.clean_text)
+orig["fp"] = orig["text"].map(vtext.fingerprint)
+fp_train = set(orig.loc[io_tr, "fp"])
+leak = orig.loc[io_te, "fp"].isin(fp_train)
+grp = orig.groupby("fp")["tags"].agg(["size", "nunique"])
+print(f"normalised duplicate groups after original filtering: {(grp['size'] > 1).sum():,} "
+      f"({grp.loc[grp['size'] > 1, 'size'].sum():,} articles), of which with conflicting tag lists: "
+      f"{((grp['size'] > 1) & (grp['nunique'] > 1)).sum():,}")
+print(f"original test articles with an identical copy in the original training split: {leak.sum():,} "
+      f"({leak.mean():.2%})")
+vc = raw["content"].value_counts()
+print("most repeated raw contents:")
+for txt, n in vc.head(4).items():
+    print(f"  {n:4d} x  {txt[:90]!r}")
+
+# %% [markdown]
+# ### Cleaning used from here on
+#
+# Starting from the original preprocessed articles, each normalised-duplicate group is merged into one
+# article whose tags are the union of the copies' tags, and articles shorter than 20 words are dropped.
+# The original `preprocessed_content` is carried along unchanged.
+
+# %%
+clean, qrep = dataset.prepare(orig[["content", "tags", "preprocessed_content"]], min_words=20,
+                              carry=("preprocessed_content",))
+qrep.as_frame().to_csv(MET / "data_quality.csv", index=False)
+clean["split"] = dataset.split(clean, val_size=0.1, test_size=0.1, seed=SEED)
 def _tags_in_text(row):
     padded = f" {row.text} "
     return np.mean([f" {t} " in padded for t in row.tag_list]) if row.tag_list else np.nan
-
 clean["tag_in_text_share"] = [_tags_in_text(r) for r in clean.itertuples()]
-clean[["n_words", "n_tags", "tag_in_text_share"]].describe().round(3)
+print(clean["split"].value_counts().to_string())
+qrep.as_frame()
 
 # %% [markdown]
-# ## 10. Exploratory data analysis
+# # Part C. Exploratory data analysis
 # ### 10.1 Article length and tags per article
 
 # %%
@@ -178,22 +275,22 @@ nw = clean["n_words"].clip(upper=clean["n_words"].quantile(0.99))
 axes[0].hist(nw, bins=60, color=viz.PALETTE[0], edgecolor="white", linewidth=0.5)
 med = clean["n_words"].median()
 axes[0].axvline(med, color=viz.TEXT, lw=1.2, ls="--")
-axes[0].annotate(f"median {med:,.0f} words", (med, axes[0].get_ylim()[1] * 0.9), xytext=(8, 0),
+axes[0].annotate(f"median {med:,.0f} syllables", (med, axes[0].get_ylim()[1] * 0.9), xytext=(8, 0),
                  textcoords="offset points", color=viz.TEXT)
-axes[0].set(title="Article length (cleaned words, clipped at p99)", xlabel="words", ylabel="articles")
+axes[0].set(title="Article length (syllables, clipped at p99)", xlabel="syllables", ylabel="articles")
 tc = clean["n_tags"].value_counts().sort_index()
 axes[1].bar(tc.index, tc.values, color=viz.PALETTE[0], width=0.8)
 axes[1].set_yscale("log")
 axes[1].set(title="Tags per article", xlabel="number of tags", ylabel="articles (log scale)")
 fig.tight_layout(); viz.save(fig, "01_length_and_tag_count", FIG); plt.show()
-length_stats = clean["n_words"].describe(percentiles=[.5, .9, .99]).round(0)
-print(length_stats.to_string()); print(clean["n_tags"].value_counts(normalize=True).head(3).round(4).to_string())
+print(clean["n_words"].describe(percentiles=[.5, .9, .99]).round(0).to_string())
+print(clean["n_tags"].value_counts(normalize=True).head(3).round(4).to_string())
 
 # %% [markdown]
 # ### 10.2 The tag long tail and vocabulary coverage
 #
-# **Why it matters:** a classifier can only predict tags in its vocabulary. The coverage curve shows the
-# recall ceiling for each vocabulary size; it is computed on the training split only.
+# A classifier can only predict tags in its vocabulary, so the coverage curve is the recall ceiling for
+# each vocabulary size. Computed on the training split only.
 
 # %%
 train_df = clean[clean["split"] == "train"]
@@ -202,12 +299,11 @@ ranked = np.array(sorted(freq.values(), reverse=True))
 n_tag_occ = ranked.sum()
 sizes = np.unique(np.logspace(1, np.log10(len(ranked)), 40).astype(int))
 cov = [ranked[:k].sum() / n_tag_occ for k in sizes]
-
 fig, axes = plt.subplots(1, 2, figsize=(12, 4))
 axes[0].loglog(np.arange(1, len(ranked) + 1), ranked, color=viz.PALETTE[0], lw=2)
 axes[0].set(title="Tag frequency by rank (train split)", xlabel="tag rank (log)", ylabel="articles with tag (log)")
 axes[1].semilogx(sizes, cov, color=viz.PALETTE[0], lw=2)
-k_cov = sum(ranked[:TOP_K_LABELS]) / n_tag_occ
+k_cov = ranked[:TOP_K_LABELS].sum() / n_tag_occ
 axes[1].axvline(TOP_K_LABELS, color=viz.PALETTE[1], lw=1.5, ls="--")
 axes[1].annotate(f"top {TOP_K_LABELS:,} tags cover {k_cov:.1%}\nof tag occurrences", (TOP_K_LABELS, k_cov),
                  xytext=(10, -40), textcoords="offset points", color=viz.TEXT)
@@ -215,7 +311,6 @@ axes[1].set(title="Share of tag occurrences covered by the top-k tags", xlabel="
             ylabel="coverage", ylim=(0, 1))
 axes[1].yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}"))
 fig.tight_layout(); viz.save(fig, "02_tag_long_tail", FIG); plt.show()
-
 singletons = sum(1 for v in freq.values() if v == 1)
 print(f"distinct tags in train: {len(freq):,} | used once: {singletons:,} ({singletons / len(freq):.1%})")
 for k in (1000, 3000, 6704, 10000):
@@ -234,9 +329,7 @@ ax.set(title="25 most frequent tags (train split)", xlabel="articles"); ax.grid(
 fig.tight_layout(); viz.save(fig, "03_top_tags", FIG); plt.show()
 
 # %% [markdown]
-# ### 10.4 Label co-occurrence
-#
-# Normalised as the conditional probability P(column tag | row tag) for the 20 most frequent tags.
+# ### 10.4 Label co-occurrence (P(column tag | row tag), 20 most frequent tags)
 
 # %%
 top20 = list(top.index[:20])
@@ -252,7 +345,6 @@ fig.colorbar(im, ax=ax, label="P(column tag | row tag)", shrink=0.8)
 ax.set_title("Co-occurrence of the 20 most frequent tags")
 fig.tight_layout(); viz.save(fig, "04_tag_cooccurrence", FIG); plt.show()
 pairs = [(top20[i], top20[j], cond[i, j]) for i in range(20) for j in range(20) if i != j]
-print("strongest conditional pairs:")
 for a, b, p in sorted(pairs, key=lambda x: -x[2])[:8]:
     print(f"  P({b!r} | {a!r}) = {p:.2f}")
 
@@ -269,63 +361,68 @@ ax.annotate(f"mean {present.mean():.1%}", (present.mean(), ax.get_ylim()[1] * 0.
 ax.set(title="Share of an article's tags that appear verbatim in its text", xlabel="share", ylabel="articles")
 ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}"))
 fig.tight_layout(); viz.save(fig, "05_tags_in_text", FIG); plt.show()
-all_pairs = [(t, f" {t} " in f" {txt} ") for txt, tl in zip(clean["text"], clean["tag_list"]) for t in tl]
-print(f"tag occurrences found verbatim in their article: {np.mean([p for _, p in all_pairs]):.1%}")
+pairs_in = [f" {t} " in f" {txt} " for txt, tl in zip(clean["text"], clean["tag_list"]) for t in tl]
+print(f"tag occurrences found verbatim in their article: {np.mean(pairs_in):.1%}")
 
 # %% [markdown]
-# ### 10.6 Vocabulary and n-grams
+# ### 10.6 Vocabulary and n-grams (original segmented text)
 #
-# Syllable unigrams and bigrams (Vietnamese words are often two syllables) after removing stopwords.
+# Top words and word bigrams of the original `preprocessed_content` (segmented, custom stopwords removed).
 
 # %%
-sample_txt = clean["text"].sample(min(20000, len(clean)), random_state=SEED)
-sw_tokens = {w.replace("_", " ") for w in STOPWORDS}
+sample_pp = clean["preprocessed_content"].sample(min(20000, len(clean)), random_state=SEED)
 def top_ngrams(texts, n, k=20):
-    cv = CountVectorizer(ngram_range=(n, n), token_pattern=r"(?u)\b\w+\b", min_df=5, max_features=200000)
+    cv = CountVectorizer(ngram_range=(n, n), token_pattern=r"\S+", min_df=5, max_features=200000)
     Xc = cv.fit_transform(texts)
-    counts = np.asarray(Xc.sum(axis=0)).ravel()
-    terms = cv.get_feature_names_out()
-    keep = [i for i in np.argsort(-counts) if terms[i] not in sw_tokens and not terms[i].isdigit()
-            and not all(w in sw_tokens or w.isdigit() for w in terms[i].split())]
+    counts = np.asarray(Xc.sum(axis=0)).ravel(); terms = cv.get_feature_names_out()
+    keep = [i for i in np.argsort(-counts) if not any(w.isdigit() or w.replace("_", " ") in STOP_PLAIN
+                                                      for w in terms[i].split())]
     return pd.Series(counts[keep[:k]], index=terms[keep[:k]])
-uni, bi = top_ngrams(sample_txt, 1), top_ngrams(sample_txt, 2)
+uni, bi = top_ngrams(sample_pp, 1), top_ngrams(sample_pp, 2)
 fig, axes = plt.subplots(1, 2, figsize=(12, 5.5))
-for ax, s, ttl in [(axes[0], uni, "Top unigrams"), (axes[1], bi, "Top bigrams")]:
+for ax, s, ttl in [(axes[0], uni, "Top words"), (axes[1], bi, "Top word bigrams")]:
     ax.barh(s.index[::-1], s.values[::-1], color=viz.PALETTE[0], height=0.7)
-    ax.set(title=f"{ttl} (stopwords removed, {len(sample_txt):,}-article sample)", xlabel="count")
-    ax.grid(axis="y", visible=False)
+    ax.set(title=f"{ttl} ({len(sample_pp):,}-article sample)", xlabel="count"); ax.grid(axis="y", visible=False)
 fig.tight_layout(); viz.save(fig, "06_top_ngrams", FIG); plt.show()
 
 # %% [markdown]
-# ### 10.7 Topic exploration (NMF)
+# ### 10.7 Topic structure: the original K-Means clustering, interpreted
 #
-# A 10-topic NMF on TF-IDF gives a quick, interpretable map of what the corpus covers. Topics are
-# unsupervised and only used for description.
+# The 2024 notebooks clustered articles with K-Means (k = 6) on a 100k-feature count matrix and found
+# one giant cluster ("knowledge mining unsuccessful"). Raw counts favour long articles and frequent
+# words; here the same K-Means runs on L2-normalised TF-IDF (cosine geometry), and each cluster is
+# described by its top terms and most frequent tags.
 
 # %%
-tf_topic = TfidfVectorizer(token_pattern=r"(?u)\b\w+\b", ngram_range=(1, 2), min_df=10, max_df=0.5,
-                           max_features=30000, stop_words=sorted(sw_tokens) or None, sublinear_tf=True)
-Xt = tf_topic.fit_transform(sample_txt)
-nmf = NMF(n_components=10, random_state=SEED, init="nndsvda", max_iter=300).fit(Xt)
-terms = tf_topic.get_feature_names_out()
-topic_share = pd.Series(nmf.transform(Xt).argmax(axis=1)).value_counts(normalize=True).sort_index()
-topics = pd.DataFrame({
-    "topic": range(10),
-    "share_of_articles": topic_share.reindex(range(10)).fillna(0).round(3).values,
-    "top_terms": [", ".join(terms[i] for i in comp.argsort()[::-1][:8]) for comp in nmf.components_],
-})
-topics.to_csv(MET / "nmf_topics.csv", index=False)
-topics
+tf_km = TfidfVectorizer(token_pattern=r"\S+", min_df=10, max_df=0.5, max_features=50000, sublinear_tf=True)
+X_km = tf_km.fit_transform(sample_pp)
+km = KMeans(n_clusters=6, random_state=SEED, n_init=10).fit(X_km)
+terms = tf_km.get_feature_names_out()
+km_tags = clean.loc[sample_pp.index, "tag_list"]
+rows = []
+for c in range(6):
+    members = km.labels_ == c
+    tag_top = Counter(t for tl in km_tags[members] for t in tl).most_common(5)
+    rows.append({"cluster": c, "articles": int(members.sum()),
+                 "top_terms": ", ".join(terms[i] for i in km.cluster_centers_[c].argsort()[::-1][:8]),
+                 "top_tags": ", ".join(t for t, _ in tag_top)})
+clusters = pd.DataFrame(rows).sort_values("articles", ascending=False)
+clusters.to_csv(MET / "kmeans_clusters.csv", index=False)
+sil = silhouette_score(X_km, km.labels_, metric="cosine", sample_size=min(5000, X_km.shape[0]), random_state=SEED)
+print(f"cosine silhouette (k=6, sample): {sil:.3f}")
+clusters
 
 # %% [markdown]
-# ## 11. Modelling setup (leakage-safe)
+# # Part D. Fixed protocol and new models
 #
-# * **Split:** 80 / 10 / 10 random split of *de-duplicated* articles (seed 42).
-# * **Label space:** the `TOP_K_LABELS` most frequent tags **of the training split**, min frequency 2.
-# * **Features:** TF-IDF on cleaned syllables, unigrams + bigrams, `min_df=3`, `max_df=0.5`,
-#   sublinear tf, fitted on the training split only.
-# * **Decision rule:** each model outputs scores; a global threshold and a top-k rule are tuned on
-#   validation micro-F1; the better rule on validation is applied once to test.
+# ## 11. Setup
+#
+# * **Split:** 80/10/10 random split of the de-duplicated articles (seed 42).
+# * **Labels:** the 6,704 most frequent tags of the **training split** (frequency >= 2).
+# * **Features:** the original `TfidfVectorizer(max_features=100000)` on the original
+#   `preprocessed_content`, fitted on training articles only.
+# * **Decision rule:** for every model a global threshold and a fixed top-k are tuned on validation
+#   micro-F1; the better rule is applied once to test.
 
 # %%
 tr, va, te = (clean[clean["split"] == s].reset_index(drop=True) for s in ("train", "val", "test"))
@@ -335,49 +432,47 @@ gold_te = np.array([len(t) for t in te["tag_list"]])
 cov_tag, cov_doc = lab.coverage(list(te["tag_list"]), vocab)
 print(f"train/val/test = {len(tr):,}/{len(va):,}/{len(te):,} | labels = {len(vocab):,}")
 print(f"test tags inside vocabulary: {cov_tag:.1%} (recall ceiling) | test articles with >=1 in-vocab tag: {cov_doc:.1%}")
-
 t0 = time.perf_counter()
-vec = TfidfVectorizer(token_pattern=r"(?u)\b\w+\b", ngram_range=(1, 2), min_df=3, max_df=0.5,
-                      sublinear_tf=True, max_features=300000, dtype=np.float32)
-Xtr = vec.fit_transform(tr["text"]); Xva = vec.transform(va["text"]); Xte = vec.transform(te["text"])
-print(f"TF-IDF: {Xtr.shape[1]:,} features, fitted in {time.perf_counter() - t0:.1f}s")
+vec = TfidfVectorizer(max_features=legacy.ORIGINAL_TFIDF_MAX_FEATURES, dtype=np.float32)
+Xtr = vec.fit_transform(tr["preprocessed_content"]); Xva = vec.transform(va["preprocessed_content"])
+Xte = vec.transform(te["preprocessed_content"])
+print(f"TF-IDF: {Xtr.shape[1]:,} features ({time.perf_counter() - t0:.0f}s)")
 
 # %% [markdown]
 # ## 12. Model benchmarking
 #
-# | Model | Idea | Why include it |
+# | Model | Origin | Idea |
 # |---|---|---|
-# | Popularity (dummy) | same top tags for every article | floor every model must beat |
-# | Multinomial NB (OvR) | per-tag generative text model | classic fast text baseline |
-# | Logistic Regression (OvR) | per-tag linear classifier, calibrated-ish probabilities | 2024 baseline, re-run fairly |
-# | Linear SVM (OvR) | per-tag max-margin linear classifier | usually strongest linear text model |
-# | kNN tag voting | tags of the 30 most similar training articles | no training, label-count agnostic |
-# | Lexical match | P(tag assigned / tag string occurs), learned on train | exploits extractive tags |
-# | Hybrid | weighted blend of kNN + lexical (+ LR), weights tuned on validation | combines complementary signals |
+# | Popularity (dummy) | new | same most frequent tags for every article |
+# | SGDClassifier (OvR) | 2024 | linear SVM-style classifier trained by SGD, default settings |
+# | Logistic Regression (OvR) | 2024 | per-tag logistic regression, default settings |
+# | Multinomial NB (OvR) | new | per-tag generative model |
+# | Linear SVM (OvR) | new (listed in the 2024 README, absent from the code) | liblinear max-margin |
+# | kNN tag voting | new | tags of the 30 most similar training articles |
+# | Lexical match | new | P(tag assigned / tag phrase occurs in text), learned on train |
+# | Hybrid | new | blend of kNN + lexical + LR, weights tuned on validation |
 
 # %%
-results, scores_va, scores_te, timings = {}, {}, {}, {}
+results, scores_va, scores_te, timings, fitted = {}, {}, {}, {}, {}
 
 def run(name, model, fit_args, va_args, te_args):
     t0 = time.perf_counter(); model.fit(*fit_args); t_fit = time.perf_counter() - t0
     t0 = time.perf_counter(); scores_va[name] = model.score(*va_args); scores_te[name] = model.score(*te_args)
     timings[name] = {"fit_s": round(t_fit, 1), "score_s": round(time.perf_counter() - t0, 1)}
-    print(f"{name:<28} fit {t_fit:7.1f}s  score {timings[name]['score_s']:6.1f}s")
-    return model
+    fitted[name] = model
+    print(f"{name:<30} fit {t_fit:8.1f}s  score {timings[name]['score_s']:7.1f}s")
 
 run("Popularity (dummy)", M.PopularityRanker(), (Xtr, Ytr), (Xva,), (Xte,))
+run("SGDClassifier", M.OvRLinear(SGDClassifier(random_state=SEED), "SGDClassifier", N_JOBS), (Xtr, Ytr), (Xva,), (Xte,))
+run("Logistic Regression", M.OvRLinear(LogisticRegression(), "Logistic Regression", N_JOBS), (Xtr, Ytr), (Xva,), (Xte,))
 run("Multinomial NB", M.OvRLinear(MultinomialNB(alpha=0.1), "Multinomial NB", N_JOBS), (Xtr, Ytr), (Xva,), (Xte,))
-lr = run("Logistic Regression", M.OvRLinear(LogisticRegression(C=10, solver="liblinear"), "Logistic Regression", N_JOBS),
-         (Xtr, Ytr), (Xva,), (Xte,))
 run("Linear SVM", M.OvRLinear(LinearSVC(C=0.5), "Linear SVM", N_JOBS), (Xtr, Ytr), (Xva,), (Xte,))
 run("kNN tag voting", M.KNNTagger(k=30, power=2.0), (Xtr, Ytr), (Xva,), (Xte,))
-lex = run("Lexical match", M.LexicalTagger(vocab), (list(tr["text"]), Ytr), (list(va["text"]),), (list(te["text"]),))
+run("Lexical match", M.LexicalTagger(vocab), (list(tr["text"]), Ytr), (list(va["text"]),), (list(te["text"]),))
+lex = fitted["Lexical match"]
 
 # %% [markdown]
-# ### Hybrid: weights tuned on validation
-#
-# Grid search over blend weights for kNN, lexical and Logistic Regression probabilities (all on a 0-1
-# scale). Each candidate is scored by its best validation micro-F1 under the top-k rule.
+# ### Hybrid: blend weights tuned on validation
 
 # %%
 parts = ["kNN tag voting", "Lexical match", "Logistic Regression"]
@@ -396,9 +491,8 @@ timings["Hybrid"] = {"fit_s": 0.0, "score_s": 0.0}
 # %% [markdown]
 # ## 13. Model evaluation
 #
-# For each model: tune a global threshold and a top-k on validation, keep the rule with the higher
-# validation micro-F1, then evaluate on test. The 2024 notebooks used `predict()` (threshold 0.5) for
-# Logistic Regression; that setting is reproduced as `Logistic Regression @0.5` to show the effect of tuning.
+# `... @2024 decision` rows apply the original `predict()` rule (probability 0.5 for LR, decision
+# function 0 for SGD) to the same models, isolating the effect of threshold tuning.
 
 # %%
 rows, decisions, preds_te = [], {}, {}
@@ -409,25 +503,23 @@ for name in scores_va:
         rule, P = f"threshold={th['threshold']:.4g}", ev.predict_threshold(scores_te[name], th["threshold"])
     else:
         rule, P = f"top-{tk['k']}", ev.predict_topk(scores_te[name], tk["k"])
-    decisions[name] = {"rule": rule, "val_micro_f1": max(th["micro_f1"], tk["micro_f1"])}
+    decisions[name] = {"rule": rule, "val_micro_f1": round(max(th["micro_f1"], tk["micro_f1"]), 4)}
     preds_te[name] = P
     m = ev.multilabel_metrics(Yte, P, gold_te); m.update(ev.precision_recall_at_k(scores_te[name], Yte, ks=(1, 5, 10)))
-    rows.append({"model": name, "rule (tuned on val)": rule, **m, **timings[name]})
-
-P05 = ev.predict_threshold(scores_te["Logistic Regression"], 0.5, min_one=False)
-m = ev.multilabel_metrics(Yte, P05, gold_te); m.update(ev.precision_recall_at_k(scores_te["Logistic Regression"], Yte, ks=(1, 5, 10)))
-rows.append({"model": "Logistic Regression @0.5", "rule (tuned on val)": "threshold=0.5 (untuned, 2024 setting)", **m,
-             **timings["Logistic Regression"]})
-
+    rows.append({"model": name, "decision (tuned on val)": rule, **m, **timings[name]})
+for name, t in [("SGDClassifier", 0.0), ("Logistic Regression", 0.5)]:
+    P = ev.predict_threshold(scores_te[name], t, min_one=False)
+    m = ev.multilabel_metrics(Yte, P, gold_te); m.update(ev.precision_recall_at_k(scores_te[name], Yte, ks=(1, 5, 10)))
+    rows.append({"model": f"{name} @2024 decision", "decision (tuned on val)": f"threshold={t} (untuned)", **m, **timings[name]})
 bench = pd.DataFrame(rows).set_index("model")
 bench.to_csv(MET / "benchmark_test.csv")
-show_cols = ["rule (tuned on val)", "micro_f1", "macro_f1", "weighted_f1", "samples_f1", "micro_precision",
+show_cols = ["decision (tuned on val)", "micro_f1", "macro_f1", "weighted_f1", "samples_f1", "micro_precision",
              "micro_recall", "recall_vs_all_gold", "jaccard_samples", "hamming_loss", "P@5", "avg_pred_tags", "fit_s"]
 bench[show_cols].sort_values("micro_f1", ascending=False).round(4)
 
 # %%
 order = bench.sort_values("micro_f1")["micro_f1"].index
-fig, ax = plt.subplots(figsize=(10, 5))
+fig, ax = plt.subplots(figsize=(10, 5.5))
 yy = np.arange(len(order)); h = 0.38
 ax.barh(yy + h / 2, bench.loc[order, "micro_f1"], height=h, color=viz.PALETTE[0], label="micro-F1")
 ax.barh(yy - h / 2, bench.loc[order, "macro_f1"], height=h, color=viz.PALETTE[1], label="macro-F1")
@@ -443,10 +535,10 @@ fig.tight_layout(); viz.save(fig, "07_model_benchmark", FIG); plt.show()
 # ### 13.1 Threshold and top-k sensitivity (validation)
 
 # %%
-best_name = bench.drop(index="Logistic Regression @0.5")["micro_f1"].idxmax()
+best_name = bench.drop(index=[i for i in bench.index if "@2024" in i])["micro_f1"].idxmax()
+curve_models = list(dict.fromkeys(["Logistic Regression", "kNN tag voting", best_name]))
 fig, axes = plt.subplots(1, 2, figsize=(12, 4))
-for i, name in enumerate(["Logistic Regression", "kNN tag voting", best_name] if best_name not in
-                         ("Logistic Regression", "kNN tag voting") else ["Logistic Regression", "kNN tag voting", "Lexical match"]):
+for i, name in enumerate(curve_models):
     curve = ev.tune_topk(scores_va[name], Yva, k_max=25)["curve"]
     axes[0].plot(range(1, len(curve) + 1), curve, lw=2, color=viz.PALETTE[i], label=name, marker="o", ms=3)
 axes[0].set(title="Validation micro-F1 vs tags suggested per article", xlabel="k", ylabel="micro-F1"); axes[0].legend()
@@ -458,29 +550,51 @@ for t in ts:
 axes[1].plot(ts, f1s, lw=2, color=viz.PALETTE[0], label="micro-F1")
 axes[1].plot(ts, ps, lw=2, color=viz.PALETTE[1], label="precision")
 axes[1].plot(ts, rs, lw=2, color=viz.PALETTE[2], label="recall")
-axes[1].axvline(0.5, color=viz.MUTED, ls=":", lw=1.2); axes[1].text(0.51, 0.02, "default 0.5", color=viz.MUTED)
+axes[1].axvline(0.5, color=viz.MUTED, ls=":", lw=1.2); axes[1].text(0.51, 0.02, "2024 default 0.5", color=viz.MUTED)
 tb = ts[int(np.argmax(f1s))]; axes[1].axvline(tb, color=viz.TEXT, ls="--", lw=1.2)
 axes[1].text(tb + 0.01, max(f1s) + 0.02, f"best {tb:.2f}", color=viz.TEXT)
 axes[1].set(title="Logistic Regression: threshold trade-off (validation)", xlabel="threshold", ylabel="score"); axes[1].legend()
 fig.tight_layout(); viz.save(fig, "08_threshold_topk", FIG); plt.show()
 
 # %% [markdown]
-# ### 13.2 Per-label performance by tag frequency
+# ### 13.2 Ablation: original word segmentation vs syllable n-grams
 #
-# Labels are bucketed by training frequency. Rare tags have few examples, so this shows whether a model
-# only learns the head of the distribution.
+# Does the expensive segmentation step help? Linear SVM is re-trained on syllable unigrams + bigrams of
+# the cleaned text (no segmenter, no stopword list) with the same split and labels.
+
+# %%
+vec_syl = TfidfVectorizer(token_pattern=r"(?u)\b\w+\b", ngram_range=(1, 2), min_df=3, max_df=0.5,
+                          sublinear_tf=True, max_features=300000, dtype=np.float32)
+Xtr_s = vec_syl.fit_transform(tr["text"]); Xva_s = vec_syl.transform(va["text"]); Xte_s = vec_syl.transform(te["text"])
+abl_rows = []
+for feat, (A, B, Cm) in {"segmented words (2024 preprocessing)": (Xtr, Xva, Xte),
+                         "syllable 1-2-grams (no segmenter)": (Xtr_s, Xva_s, Xte_s)}.items():
+    if feat.startswith("segmented"):
+        s_va, s_te, fit_s = scores_va["Linear SVM"], scores_te["Linear SVM"], timings["Linear SVM"]["fit_s"]
+    else:
+        t0 = time.perf_counter(); mdl = M.OvRLinear(LinearSVC(C=0.5), "svm", N_JOBS).fit(A, Ytr); fit_s = time.perf_counter() - t0
+        s_va, s_te = mdl.score(B), mdl.score(Cm)
+    tk = ev.tune_topk(s_va, Yva, k_max=25); th = ev.tune_threshold(s_va, Yva)
+    P = ev.predict_topk(s_te, tk["k"]) if tk["micro_f1"] > th["micro_f1"] else ev.predict_threshold(s_te, th["threshold"])
+    m = ev.multilabel_metrics(Yte, P, gold_te)
+    abl_rows.append({"features": feat, "n_features": A.shape[1], "micro_f1": m["micro_f1"], "macro_f1": m["macro_f1"],
+                     "samples_f1": m["samples_f1"], "fit_s": round(fit_s, 1)})
+ablation = pd.DataFrame(abl_rows).set_index("features"); ablation.to_csv(MET / "ablation_text_representation.csv")
+ablation.round(4)
+
+# %% [markdown]
+# ### 13.3 Per-label performance by tag frequency
 
 # %%
 train_freq = np.asarray(Ytr.sum(axis=0)).ravel()
-buckets = pd.cut(train_freq, bins=[0, 10, 25, 50, 100, 250, np.inf],
-                 labels=["2-10", "11-25", "26-50", "51-100", "101-250", ">250"])
+buckets = pd.cut(train_freq, bins=[0, 25, 50, 100, 250, 1000, np.inf],
+                 labels=["2-25", "26-50", "51-100", "101-250", "251-1000", ">1000"])
 show_models = [m for m in ["Logistic Regression", "Linear SVM", "kNN tag voting", "Lexical match", "Hybrid"] if m in preds_te]
 bucket_f1 = {}
 for name in show_models:
     rep = ev.per_label_report(Yte, preds_te[name], vocab, train_freq)
     rep["bucket"] = buckets
-    rep = rep[rep["test_support"] > 0]
-    bucket_f1[name] = rep.groupby("bucket", observed=True)["f1"].mean()
+    bucket_f1[name] = rep[rep["test_support"] > 0].groupby("bucket", observed=True)["f1"].mean()
 best_report = ev.per_label_report(Yte, preds_te[best_name], vocab, train_freq)
 best_report = best_report[best_report["test_support"] > 0]
 bucket_df = pd.DataFrame(bucket_f1)
@@ -497,7 +611,7 @@ fig.tight_layout(); viz.save(fig, "09_f1_by_frequency", FIG); plt.show()
 bucket_df.round(3)
 
 # %% [markdown]
-# ### 13.3 Multi-label confusion matrices for selected tags (best model)
+# ### 13.4 Multi-label confusion matrices for selected tags (best model)
 
 # %%
 best_report.to_csv(MET / f"per_label_{best_name.replace(' ', '_').lower()}.csv", index=False)
@@ -509,19 +623,17 @@ fig, axes = plt.subplots(1, 6, figsize=(16, 3))
 for ax, cm, t in zip(axes, cms, pick["tag"]):
     ax.imshow(cm, cmap=viz.SEQ_CMAP); ax.grid(False)
     for (i, j), v in np.ndenumerate(cm):
-        ax.text(j, i, f"{v:,}", ha="center", va="center", fontsize=8,
-                color="white" if v > cm.max() / 2 else viz.TEXT)
+        ax.text(j, i, f"{v:,}", ha="center", va="center", fontsize=8, color="white" if v > cm.max() / 2 else viz.TEXT)
     ax.set_xticks([0, 1]); ax.set_xticklabels(["pred 0", "pred 1"], fontsize=8)
     ax.set_yticks([0, 1]); ax.set_yticklabels(["true 0", "true 1"], fontsize=8)
-    f1v = best_report.set_index("tag").loc[t, "f1"]
-    ax.set_title(f"{t}\nF1={f1v:.2f}", fontsize=9)
+    ax.set_title(f"{t}\nF1={best_report.set_index('tag').loc[t, 'f1']:.2f}", fontsize=9)
 fig.suptitle(f"{best_name}: 3 weakest and 3 strongest of the 40 most frequent test tags", y=1.08)
 fig.tight_layout(); viz.save(fig, "10_label_confusions", FIG); plt.show()
 pick[["tag", "train_freq", "test_support", "precision", "recall", "f1"]].round(3)
 
 # %% [markdown]
-# ## 14. Error analysis
-# ### 14.1 Which tags does the best model get wrong most often?
+# # Part E. Error analysis
+# ### 14.1 Most frequent false positives and false negatives (best model)
 
 # %%
 fp = best_report.sort_values("fp", ascending=False).head(12)[["tag", "fp", "precision", "test_support"]]
@@ -529,12 +641,11 @@ fn = best_report.sort_values("fn", ascending=False).head(12)[["tag", "fn", "reca
 lex_prec = pd.Series(lex.precision_, index=vocab)
 fp["P(assigned|in text)"] = fp["tag"].map(lex_prec).values
 fn["P(assigned|in text)"] = fn["tag"].map(lex_prec).values
-display_fp, display_fn = fp.round(3).reset_index(drop=True), fn.round(3).reset_index(drop=True)
-print("Most frequent false positives"); print(display_fp.to_string())
-print("\nMost frequent false negatives"); print(display_fn.to_string())
+print("Most frequent false positives"); print(fp.round(3).reset_index(drop=True).to_string())
+print("\nMost frequent false negatives"); print(fn.round(3).reset_index(drop=True).to_string())
 
 # %% [markdown]
-# ### 14.2 Does performance depend on article length or on how extractive the tags are?
+# ### 14.2 Per-article F1 by length and by how extractive the tags are
 
 # %%
 doc_f1 = ev.per_doc_f1(Yte, preds_te[best_name])
@@ -560,12 +671,12 @@ print(by_len.round(3).to_string()); print(by_ext.round(3).to_string())
 # ### 14.3 Worst-predicted articles (qualitative)
 
 # %%
-inv = np.array(vocab)
+inv = np.array(vocab); vocab_set = set(vocab)
 worst = te_an.sort_values(["doc_f1", "n_words"], ascending=[True, False]).head(4)
 for i, r in worst.iterrows():
     pred = inv[preds_te[best_name][i].indices]
-    gold_in = [t for t in r.tag_list if t in set(vocab)]
-    print(f"--- article {i} | F1={r.doc_f1:.2f} | {r.n_words} words | {len(r.tag_list)} gold tags, {len(gold_in)} in vocabulary")
+    gold_in = [t for t in r.tag_list if t in vocab_set]
+    print(f"--- test article {i} | F1={r.doc_f1:.2f} | {r.n_words} syllables | {len(r.tag_list)} gold tags, {len(gold_in)} in vocabulary")
     print("text     :", r.content[:220].replace("\n", " "), "...")
     print("gold     :", ", ".join(r.tag_list[:12]))
     print("predicted:", ", ".join(pred[:12]))
@@ -573,51 +684,35 @@ for i, r in worst.iterrows():
 # %% [markdown]
 # ### 14.4 Leakage check: near-duplicates between test and train
 #
-# After exact de-duplication, near-duplicates (re-published stories with small edits) can remain. We
-# measure the cosine similarity of each test article to its nearest training article and compare F1
-# for test articles with and without a near-duplicate (cosine >= 0.9).
+# After merging exact normalised duplicates, re-published stories with small edits can remain. For every
+# test article we take the cosine similarity to its nearest training article and compare F1 with and
+# without a near-duplicate (cosine >= 0.9).
 
 # %%
 knn1 = M.KNNTagger(k=1).fit(Xtr, Ytr)
-nn_sim = np.concatenate([s.ravel() for _, _, s in knn1.neighbors(Xte)])
-te_an["nn_sim"] = nn_sim
-near = te_an["nn_sim"] >= 0.9
+te_an["nn_sim"] = np.concatenate([s.ravel() for _, _, s in knn1.neighbors(Xte)])
+near = (te_an["nn_sim"] >= 0.9).values
 print(f"test articles with a train near-duplicate (cos>=0.9): {near.sum():,} ({near.mean():.1%})")
 print(f"mean article F1 with near-dup: {te_an.loc[near, 'doc_f1'].mean():.3f} | without: {te_an.loc[~near, 'doc_f1'].mean():.3f}")
-bench_nodup = ev.multilabel_metrics(Yte[np.where(~near)[0]], preds_te[best_name][np.where(~near)[0]])
-print(f"{best_name} micro-F1 on test articles WITHOUT a near-duplicate: {bench_nodup['micro_f1']:.4f}")
-
-# %% [markdown]
-# ### 14.5 Inference demo on the unlabelled course test file
-#
-# The course's `articles_testing.tsv` has no labels, so it cannot be scored. We only show that the
-# trained pipeline produces suggestions end to end and save them to `outputs/`.
-
-# %%
-if test_path is not None:
-    unl = data_loader.read_articles(test_path, nrows=2000 if FAST_MODE else None)
-    unl_text = unl["content"].map(vtext.clean_text)
-    X_unl = vec.transform(unl_text)
-    s_unl = M.blend([knn_s := M.KNNTagger(k=30).fit(Xtr, Ytr).score(X_unl), lex.score(list(unl_text)),
-                     lr.score(X_unl)], best_w)
-    rule = decisions["Hybrid"]["rule"]
-    P_unl = (ev.predict_topk(s_unl, int(rule.split("-")[1])) if rule.startswith("top")
-             else ev.predict_threshold(s_unl, float(rule.split("=")[1])))
-    unl["predicted_tags"] = [",".join(inv[P_unl[i].indices]) for i in range(P_unl.shape[0])]
-    unl[["content", "predicted_tags"]].to_csv(OUT / "unlabelled_test_predictions.tsv", sep="\t", index=False)
-    print(unl[["content", "predicted_tags"]].head(3).to_string(max_colwidth=80))
+m_nodup = ev.multilabel_metrics(Yte[np.where(~near)[0]], preds_te[best_name][np.where(~near)[0]])
+print(f"{best_name} micro-F1 on test articles WITHOUT a near-duplicate: {m_nodup['micro_f1']:.4f}")
 
 # %%
 summary = {
-    "run": {"fast_mode": FAST_MODE, "seed": SEED, "top_k_labels": len(vocab), "sklearn": __import__("sklearn").__version__},
-    "data": {"raw_rows": qrep.rows_raw, "clean_rows": int(len(clean)), "train": len(tr), "val": len(va), "test": len(te),
-             "tfidf_features": int(Xtr.shape[1]), "test_tag_coverage": round(cov_tag, 4)},
+    "run": {"fast_mode": FAST_MODE, "seed": SEED, "segmenter": SEG_NAME, "segmentation_minutes": round(seg_time / 60, 1),
+            "sklearn": __import__("sklearn").__version__},
+    "original_protocol_reproduction": repro_df.round(4).reset_index().to_dict(orient="records"),
+    "original_split_test_rows_with_train_copy": int(leak.sum()),
+    "data": {"raw_rows": int(len(raw)), "after_original_filters": int(len(orig)), "after_dedup_merge": int(len(clean)),
+             "train": len(tr), "val": len(va), "test": len(te), "labels": len(vocab), "tfidf_features": int(Xtr.shape[1]),
+             "test_tag_coverage": round(cov_tag, 4), "mean_tag_in_text_share": round(float(present.mean()), 4)},
     "decisions": decisions, "hybrid_weights_knn_lex_lr": best_w, "best_model": best_name,
-    "near_duplicate_share_test": round(float(near.mean()), 4),
+    "near_duplicate_share_test": round(float(near.mean()), 4), "best_micro_f1_without_near_dups": round(m_nodup["micro_f1"], 4),
+    "ablation": ablation.round(4).reset_index().to_dict(orient="records"),
     "test_metrics": bench[show_cols].round(4).reset_index().to_dict(orient="records"),
 }
 (MET / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-print(json.dumps(summary["decisions"], indent=1))
+print(json.dumps({k: summary[k] for k in ("decisions", "best_model", "hybrid_weights_knn_lex_lr")}, ensure_ascii=False, indent=1))
 
 # %% [markdown]
 # ## 15. Key findings
@@ -630,28 +725,28 @@ print(json.dumps(summary["decisions"], indent=1))
 #
 # ## 17. Limitations
 #
-# * Labels are editor tags, not a curated taxonomy; synonyms ("tp hcm" / "thành phố hồ chí minh") count as
-#   different labels, so some "errors" are acceptable suggestions.
-# * Only the most frequent `TOP_K_LABELS` tags are modelled; recall against *all* gold tags is bounded by
-#   the coverage printed in section 11.
-# * One random split; no confidence intervals. Differences of a few thousandths of F1 should not be read as
-#   meaningful.
-# * The course test file is unlabelled, so results are not comparable to the 2024 leaderboard.
-# * Syllable n-grams approximate word segmentation; a segmenter (pyvi/VnCoreNLP) was not used in the
-#   main run to keep the notebook dependency-free.
+# * Tags are free-text editor keywords, not a curated taxonomy; near-synonyms count as different labels,
+#   so some "errors" are acceptable suggestions.
+# * Only the 6,704 most frequent tags are modelled; recall against all gold tags is bounded by the
+#   coverage printed in section 11.
+# * One random split, no confidence intervals: differences of a few thousandths of F1 are not meaningful.
+# * VnCoreNLP (the team's first-choice segmenter) needs Java and was replaced by its underthesea fallback,
+#   so preprocessed text is close to, not identical with, the 2024 CSVs.
+# * The course test file is unlabelled; results are not comparable to the 2024 class leaderboard.
+# * No publication dates, so no time-based split; in production new tags appear continuously.
 #
 # ## 18. Future improvements
 #
-# * PhoBERT / ViSoBERT fine-tuning with a label-attention head (GPU notebook `01_gpu_deep_learning.ipynb`).
-# * Tag canonicalisation (merge synonyms and spelling variants) before training.
-# * Generative or extractive keyphrase models to recover out-of-vocabulary tags.
-# * Per-label thresholds for frequent tags and calibrated blending.
+# * Run the GPU notebook (TextCNN with the 2024 architecture, PhoBERT) under this protocol.
+# * Canonicalise tags (synonyms, abbreviations) before training.
+# * Keyphrase extraction to recover tags outside the vocabulary.
+# * Per-label thresholds for frequent tags; calibrated blending.
 #
 # ## 19. References
 #
+# * Original team notebooks in `model/` of this repository (Dec 2024).
 # * Tsoumakas & Katakis (2007), *Multi-label classification: an overview*.
-# * Bhatia et al., *The Extreme Classification Repository* (precision@k evaluation for XMC).
+# * Bhatia et al., *The Extreme Classification Repository* (P@k evaluation).
 # * Kim (2014), *Convolutional Neural Networks for Sentence Classification*.
 # * Nguyen & Nguyen (2020), *PhoBERT: Pre-trained language models for Vietnamese*.
-# * Vu et al. (2018), *VnCoreNLP: A Vietnamese Natural Language Processing Toolkit*.
-# * scikit-learn documentation: multilabel metrics and `OneVsRestClassifier`.
+# * Vu et al. (2018), *VnCoreNLP*; underthesea Vietnamese NLP toolkit.

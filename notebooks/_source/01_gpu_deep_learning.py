@@ -7,8 +7,8 @@
 # comparable with the CPU benchmark. No result from this notebook is quoted in the README or CV until it
 # has been run.
 #
-# * **TextCNN** (Kim, 2014) re-implements the 2024 team model in PyTorch, but with a proper validation
-#   split for early stopping and threshold tuning (the 2024 notebook tuned on its test split).
+# * **TextCNN**: the 2024 team model (`sol_with_cnn_ver1.ipynb`, Keras) with the same architecture, but a
+#   proper validation split for early stopping and threshold tuning (the 2024 notebook tuned on its test split).
 # * **PhoBERT-base** (`vinai/phobert-base-v2`) fine-tuned with a sigmoid multi-label head. Needs internet
 #   to download weights; PhoBERT expects word-segmented input, so `USE_SEGMENTATION` installs `pyvi`.
 
@@ -16,14 +16,15 @@
 import os, sys, time, json, random
 from pathlib import Path
 import numpy as np, pandas as pd, scipy.sparse as sp
+import time
 
 SEED = 42
-TOP_K_LABELS = 3000
+TOP_K_LABELS = 6704
 RUN_TEXTCNN = True
 RUN_PHOBERT = False          # set True on a GPU session with internet enabled
 USE_SEGMENTATION = True      # PhoBERT only
-MAX_LEN_CNN, MAX_LEN_BERT = 400, 256
-EPOCHS_CNN, EPOCHS_BERT = 10, 3
+MAX_LEN_CNN, MAX_LEN_BERT = 1000, 256
+EPOCHS_CNN, EPOCHS_BERT = 30, 3
 
 for cand in [Path.cwd() / "src", Path.cwd().parent / "src", Path("/kaggle/working/src")]:
     if (cand / "vnnews").exists():
@@ -33,16 +34,24 @@ for cand in [Path.cwd() / "src", Path.cwd().parent / "src", Path("/kaggle/workin
 # __EMBED_VNNEWS__
 
 # %%
-import torch, torch.nn as nn, torch.nn.functional as F
-from vnnews import data_loader, dataset, labels as lab, evaluation as ev
+import subprocess, importlib
+if importlib.util.find_spec("underthesea") is None:
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "underthesea"])
+from vnnews import data_loader, dataset, labels as lab, evaluation as ev, legacy
 
-random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-print("device:", DEVICE)
+random.seed(SEED); np.random.seed(SEED)
 OUT = data_loader.output_dir()
+N_JOBS = os.cpu_count() or 4
 
+# Same data path as 00_complete_analysis: original filters + original preprocessing, then de-duplicated split
 raw = data_loader.read_articles(data_loader.find_training_file())
-clean, _ = dataset.prepare(raw, min_words=20)
+orig = raw.drop_duplicates(keep="first")
+orig = orig[orig["content"].map(legacy.is_paragraph)].reset_index(drop=True)
+sw = legacy.load_original_stopwords(data_loader.find_file(
+    "vietnamese-stopwords-dash-custom.txt", roots=("vietnamese-stopwords", "../vietnamese-stopwords",
+                                                   str(Path(legacy.__file__).parent), "/kaggle/input")))
+orig["preprocessed_content"] = legacy.preprocess_many(orig["content"], sw, n_jobs=N_JOBS)
+clean, _ = dataset.prepare(orig[["content", "tags", "preprocessed_content"]], min_words=20, carry=("preprocessed_content",))
 clean["split"] = dataset.split(clean, seed=SEED)
 tr, va, te = (clean[clean["split"] == s].reset_index(drop=True) for s in ("train", "val", "test"))
 vocab = lab.build_vocab(tr["tag_list"], top_k=TOP_K_LABELS, min_freq=2)
@@ -63,62 +72,42 @@ def evaluate(name, S_va, S_te):
 results = []
 
 # %% [markdown]
-# ## TextCNN
+# ## TextCNN: the 2024 architecture (`sol_with_cnn_ver1.ipynb`) under the fixed protocol
+#
+# Same Keras layers as the team notebook: `Embedding(vocab, 50)` -> `Dropout(0.2)` ->
+# `Conv1D(256, 3, relu)` -> `GlobalMaxPooling1D` -> `Dense(256)` -> `Dropout(0.2)` -> `ReLU` ->
+# `Dense(n_labels, sigmoid)`, binary cross-entropy, Adam, batch 32. Changes, all to fix evaluation:
+# the tokenizer and early stopping use train/validation only (the 2024 notebook used its test split as
+# `validation_data` and tuned the threshold on it), sequences are capped at `MAX_LEN_CNN` instead of the
+# longest article (8,185 tokens), and prediction is batched.
 
 # %%
 if RUN_TEXTCNN:
-    from collections import Counter
-    cnt = Counter(w for t in tr["text"] for w in t.split())
-    itos = ["<pad>", "<unk>"] + [w for w, c in cnt.items() if c >= 3]
-    stoi = {w: i for i, w in enumerate(itos)}
-    def encode(texts):
-        X = np.zeros((len(texts), MAX_LEN_CNN), dtype=np.int64)
-        for i, t in enumerate(texts):
-            ids = [stoi.get(w, 1) for w in t.split()[:MAX_LEN_CNN]]
-            X[i, :len(ids)] = ids
-        return torch.from_numpy(X)
-    Xtr_t, Xva_t, Xte_t = encode(tr["text"]), encode(va["text"]), encode(te["text"])
-
-    class TextCNN(nn.Module):
-        def __init__(self, n_vocab, n_labels, emb=128, filters=256, sizes=(2, 3, 4), drop=0.3):
-            super().__init__()
-            self.emb = nn.Embedding(n_vocab, emb, padding_idx=0)
-            self.convs = nn.ModuleList([nn.Conv1d(emb, filters, k) for k in sizes])
-            self.drop = nn.Dropout(drop)
-            self.out = nn.Linear(filters * len(sizes), n_labels)
-        def forward(self, x):
-            e = self.emb(x).transpose(1, 2)
-            h = torch.cat([F.relu(c(e)).max(dim=2).values for c in self.convs], dim=1)
-            return self.out(self.drop(h))
-
-    def predict(model, X, bs=512):
-        model.eval(); outs = []
-        with torch.no_grad():
-            for i in range(0, len(X), bs):
-                outs.append(torch.sigmoid(model(X[i:i + bs].to(DEVICE))).float().cpu().numpy())
-        return np.vstack(outs)
-
-    model = TextCNN(len(itos), len(vocab)).to(DEVICE)
-    opt = torch.optim.Adam(model.parameters(), lr=1e-3)
-    Ytr_t = torch.from_numpy(Ytr.toarray().astype(np.float32))
-    best, best_state, patience = -1, None, 0
-    for epoch in range(EPOCHS_CNN):
-        model.train(); perm = torch.randperm(len(Xtr_t)); t0 = time.time()
-        for i in range(0, len(perm), 128):
-            idx = perm[i:i + 128]
-            loss = F.binary_cross_entropy_with_logits(model(Xtr_t[idx].to(DEVICE)), Ytr_t[idx].to(DEVICE))
-            opt.zero_grad(); loss.backward(); opt.step()
-        f = ev.tune_topk(predict(model, Xva_t), Yva, k_max=25)["micro_f1"]
-        print(f"epoch {epoch + 1}: val micro-F1 {f:.4f} ({time.time() - t0:.0f}s)")
-        if f > best:
-            best, patience = f, 0
-            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        else:
-            patience += 1
-            if patience >= 2:
-                break
-    model.load_state_dict(best_state)
-    results.append(evaluate("TextCNN (PyTorch)", predict(model, Xva_t), predict(model, Xte_t)))
+    import tensorflow as tf
+    from tensorflow import keras
+    from tensorflow.keras import layers
+    tf.random.set_seed(SEED)
+    tok = keras.preprocessing.text.Tokenizer(lower=True)
+    tok.fit_on_texts(tr["preprocessed_content"])
+    pad = lambda s: keras.preprocessing.sequence.pad_sequences(tok.texts_to_sequences(s), padding="post", maxlen=MAX_LEN_CNN)
+    Xtr_c, Xva_c, Xte_c = pad(tr["preprocessed_content"]), pad(va["preprocessed_content"]), pad(te["preprocessed_content"])
+    cnn = keras.Sequential([
+        layers.Input(shape=(MAX_LEN_CNN,)),
+        layers.Embedding(len(tok.word_index) + 1, 50),
+        layers.Dropout(0.2),
+        layers.Conv1D(256, 3, padding="valid", activation="relu", strides=1),
+        layers.GlobalMaxPooling1D(),
+        layers.Dense(256), layers.Dropout(0.2), layers.Activation("relu"),
+        layers.Dense(len(vocab), activation="sigmoid"),
+    ])
+    cnn.compile(loss="binary_crossentropy", optimizer="adam")
+    es = keras.callbacks.EarlyStopping(monitor="val_loss", patience=2, restore_best_weights=True)
+    t0 = time.time()
+    cnn.fit(Xtr_c, Ytr.toarray().astype("float32"), batch_size=32, epochs=EPOCHS_CNN,
+            validation_data=(Xva_c, Yva.toarray().astype("float32")), callbacks=[es], verbose=2)
+    print(f"trained in {(time.time() - t0) / 60:.1f} min")
+    S_va = cnn.predict(Xva_c, batch_size=512, verbose=0); S_te = cnn.predict(Xte_c, batch_size=512, verbose=0)
+    results.append(evaluate("TextCNN (2024 architecture)", S_va, S_te))
     print(results[-1])
 
 # %% [markdown]
@@ -132,7 +121,10 @@ if RUN_PHOBERT:
         seg = lambda s: [ViTokenizer.tokenize(t) for t in s]
     else:
         seg = list
+    import torch, torch.nn as nn, torch.nn.functional as F
     from transformers import AutoTokenizer, AutoModel
+    torch.manual_seed(SEED)
+    DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
     tok = AutoTokenizer.from_pretrained("vinai/phobert-base-v2")
     enc = lambda texts: tok(seg(texts), truncation=True, max_length=MAX_LEN_BERT, padding="max_length", return_tensors="pt")
     Etr, Eva, Ete = enc(list(tr["text"])), enc(list(va["text"])), enc(list(te["text"]))

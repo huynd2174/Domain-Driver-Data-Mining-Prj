@@ -30,7 +30,7 @@ class QualityReport:
         return pd.DataFrame({"check": list(d), "value": list(d.values())})
 
 
-def prepare(df: pd.DataFrame, min_words: int = 20) -> tuple[pd.DataFrame, QualityReport]:
+def prepare(df: pd.DataFrame, min_words: int = 20, carry: tuple = ()) -> tuple[pd.DataFrame, QualityReport]:
     """Clean the raw training frame and return (clean_df, report).
 
     Steps
@@ -42,6 +42,9 @@ def prepare(df: pd.DataFrame, min_words: int = 20) -> tuple[pd.DataFrame, Qualit
        the same text in train and test with different labels);
     4. drop boiler-plate stubs shorter than ``min_words`` cleaned words
        (e.g. "Mời quý vị và các bạn đón xem video dưới đây:").
+
+    ``carry`` lists extra columns (e.g. the original ``preprocessed_content``)
+    whose first value per duplicate group is kept.
     """
     rows_raw = len(df)
     miss_c = int(df["content"].isna().sum() + (df["content"].fillna("").str.strip() == "").sum())
@@ -72,7 +75,8 @@ def prepare(df: pd.DataFrame, min_words: int = 20) -> tuple[pd.DataFrame, Qualit
     )
     merged = (
         d.groupby("fp", sort=False)
-        .agg(content=("content", "first"), text=("text", "first"), tag_list=("tag_list", _union))
+        .agg(content=("content", "first"), text=("text", "first"), tag_list=("tag_list", _union),
+             **{c: (c, "first") for c in carry})
         .reset_index()
     )
     merged["n_words"] = merged["text"].map(word_count)
