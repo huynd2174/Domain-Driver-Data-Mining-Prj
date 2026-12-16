@@ -1,4 +1,81 @@
-# Domain-Driver-Data-Mining-Prj
+# Vietnamese news tagging
+
+[Full experiment](notebooks/01_original_framework.ipynb) · [Results](reports/kaggle_benchmark.csv) · [Interview notes in Vietnamese](docs/interview_guide_vi.md)
+
+Which approach can recover more of an article's tags? Logistic regression led this experiment on a held-out set of 14,795 articles. Its full-vocabulary micro-F1 was 0.29791, just above hinge SGD at 0.29662. A broader CNN label set improved vocabulary coverage but predicted fewer correct tags. These short CNN experiments do not establish a general ranking of model architectures.
+
+## Run on Kaggle
+
+1. Import **01_original_framework.ipynb**. Attach [DDDM_dataset_public](https://www.kaggle.com/datasets/phngkhinguyn/dddm-dataset-public) with `articles_training.tsv` and the original stopword file `vietnamese-stopwords-dash.txt` from the project or the matching Kaggle input. Verify the logged row count and 1,942 stopwords. The smaller training TSV is ignored when the main file is present. No API keys are needed.
+2. Leave `RUN = 'cpu'` for the two linear models. For a separate run select GPU T4 and set `RUN = 'gpu'`. Choose `'both'` for a combined GPU session. Use Save Version → Save & Run All. The code writes only aggregate reports by default. Optional unlabelled external articles are used for inference only.
+3. Inspect `news_benchmark/<run>/comparison.csv`, per-label results, cutoff grids, coverage plots and `report.json`. The [checked-in comparison](reports/kaggle_benchmark.csv) records the displayed numbers rounded to five decimal places. On 16 December 2026 the CPU and GPU jobs took 315.9 and 307.7 seconds, respectively. Runtime depends on available compute.
+
+## How the seven original notebooks carry over
+
+| Original files in model/ | Treatment in this experiment |
+| --- | --- |
+| train_data_preprocessed, test_data_preprocessed | Keep phrase boundaries and normalize duplicate text. Accept the original VnCoreNLP exports. The measured run used raw TSV, Unicode tokens and stopwords, without Java. |
+| dataset_analysis | Plot frequency ranks and compare article coverage with assignment coverage at 20, 6,704 and 10,214 tags. |
+| sol_with_ml | Fit TF-IDF and separate binary SGD and logistic models for 6,704 tags. Bound work with sampled negatives, 30,000 features and the strongest 128 coefficients per tag. |
+| sol_with_cnn_ver1 | Keep the embedding, dropout, convolution, global pooling and sigmoid architecture on the full training partition. |
+| sol-with-cnn-ver2 | Use a proportional 75% sample of training articles across six MiniBatchKMeans clusters and 10,214 outputs. Both CNNs use 384 tokens and four epochs here. |
+| solution_compare | Replace fixed scores with measured holdout metrics. Select each cutoff on validation only. |
+
+## Results on the same test articles
+
+From 99,850 records, cleaning retained 98,631 unique articles. With seed 42, training had 69,041 rows, validation 14,795 and testing 14,795. The model vocabulary was chosen on the training split. CNN2 fitted 51,780 sampled rows. None of these metrics use external test labels.
+
+| Model | Tags | Gold tag coverage | In-scope micro-F1 | Macro-F1 | Full micro-F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SGD | 6,704 | 52.67% | 0.40099 | 0.37570 | 0.29662 |
+| Logistic regression | 6,704 | 52.67% | 0.41405 | 0.35463 | 0.29791 |
+| CNN1 | 6,704 | 52.67% | 0.11574 | 0.01612 | 0.07434 |
+| CNN2 | 10,214 | 61.25% | 0.05433 | 0.00474 | 0.04151 |
+
+Full micro-F1 counts all omitted gold tags as false negatives. The first 6,704 labels cover 99.845% of articles at least once but only about half of all tag assignments. Choose a model based on the cost of missing tags and false suggestions. Evaluate on later publication dates before making production claims. Hyperparameters and training budgets differ from the original notebooks.
+
+## Local test suite
+
+Use Python 3.11+ with NumPy, pandas, SciPy, scikit-learn, Matplotlib, IPython, threadpoolctl and nbformat. The CNN paths additionally require TensorFlow and a visible GPU. Run `python -m unittest discover -s tests` from the repository root. The ten tests use small artificial fixtures for regression checks. The measured scores above are from Kaggle.
+
+## Earlier 20-tag pilot
+
+[Open the pilot](notebooks/00_complete_analysis.ipynb) · [Interview guide in Vietnamese](docs/interview_guide_vi.md)
+
+Can article text improve on suggesting the same popular tag to every editor? The standalone notebook measures frequent-tag coverage, compares a fixed suggestion to sparse TF-IDF with one linear classifier per tag, then ranks missed and extra suggestions. The historical group project and contributor credits follow below.
+
+### Run on Kaggle
+
+1. Import `notebooks/00_complete_analysis.ipynb` into a Python notebook. CPU is sufficient for the default run. No internet, Java server, external tokenizer, model download or API key is needed.
+2. Attach a labelled UTF-8 training file that you may use. The repository does not include the original training corpus. AUTO scans nested paths under `/kaggle/input` for training files and skips test inputs including `test-cnn-data`. It prefers `articles_training.tsv`, then `train_data_preprocessed*.csv`, then other CSV/TSV filenames containing “train”. For equivalent options it prefers `dddm-dataset-public`, then `dataset`, then `dataset-preprocessed`, then lexical order. Verify the printed path or set `INPUT` explicitly.
+3. Use **Run All** or **Save Version → Save & Run All**. Check `outputs/news/data/run.json`, the train-only frequency and co-occurrence tables, `training.png`, the validation sweep, held-out metrics and per-tag errors under the working directory. A missing Kaggle input raises an error. For a deliberate synthetic smoke check alone choose `MODE = "demo"`.
+4. Optionally enable a GPU and change `RUN_CNN` to `True` before running for a TensorFlow Conv1D comparison in `outputs/news/data_cnn`. This extension is unverified on GPU. Its shorter text window and vocabulary differ from the original CNN design.
+
+| Training format | Text field | Comma-separated tag field |
+| --- | --- | --- |
+| Original TSV | `content` | `tags` |
+| Preprocessed CSV | `preprocessed_content` | `preprocessed_tags` |
+
+Use one row per article with quoted CSV fields where needed. Multiword tags remain intact. If both pairs exist, the preprocessed fields take priority. No external test labels are required.
+
+### Local verification
+
+For this notebook alone use Python 3.10+ with NumPy, pandas, Matplotlib, scikit-learn 1.2+, IPython and nbformat 5.7+. The historical notebooks have separate dependencies. Place the file under `data/` or `dataset/` and start from the repository or notebook directory. Local AUTO without a matching file runs a clearly marked synthetic demonstration. Set `MODE = "data"` to make a missing file an error.
+
+```bash
+python -m unittest discover -s tests -p test_news.py -v
+```
+
+The tests run Python cells sequentially on artificial fixtures and validate the notebook format, Unicode normalization, conflicting annotations, data paths and split separation. The pilot ran on Kaggle in 129.6 seconds. Its 20 tags covered 1.9% of held-out assignments, so its micro-F1 is not comparable with the larger experiments.
+
+### How to interpret a run
+
+A seeded 70/15/15 split follows normalized exact deduplication. Training alone determines up to 20 nonconstant tags with at least five examples each. Validation selects a shared cutoff for micro-F1. Held-out scores include articles that have no selected tags. Check assignment coverage and per-tag support before interpreting macro-F1. Neither future news drift nor near-duplicate syndication is controlled by this random split. Historical CNN results used a different protocol, so keep the comparisons separate.
+
+---
+
+## Original project notes
+
 
 ## Giới thiệu
 
