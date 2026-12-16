@@ -694,7 +694,10 @@ te_an["nn_sim"] = np.concatenate([s.ravel() for _, _, s in knn1.neighbors(Xte)])
 near = (te_an["nn_sim"] >= 0.9).values
 print(f"test articles with a train near-duplicate (cos>=0.9): {near.sum():,} ({near.mean():.1%})")
 print(f"mean article F1 with near-dup: {te_an.loc[near, 'doc_f1'].mean():.3f} | without: {te_an.loc[~near, 'doc_f1'].mean():.3f}")
-m_nodup = ev.multilabel_metrics(Yte[np.where(~near)[0]], preds_te[best_name][np.where(~near)[0]])
+if (~near).any():
+    m_nodup = ev.multilabel_metrics(Yte[np.where(~near)[0]], preds_te[best_name][np.where(~near)[0]])
+else:  # only possible on tiny synthetic smoke-test data
+    m_nodup = {"micro_f1": float("nan")}
 print(f"{best_name} micro-F1 on test articles WITHOUT a near-duplicate: {m_nodup['micro_f1']:.4f}")
 
 # %%
