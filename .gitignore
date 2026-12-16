@@ -1,0 +1,20 @@
+# data is not redistributed
+data/raw/*
+!data/raw/.gitkeep
+*.tsv
+*.csv.gz
+# run outputs (curated copies live in reports/)
+outputs/
+vnnews_embedded/
+model_result/
+*.pkl
+*.h5
+# python / jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+.env

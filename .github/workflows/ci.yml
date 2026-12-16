@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "upgrade/**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements-dev.txt
+      - name: Unit tests
+        run: pytest -q
+      - name: Smoke-run the notebook on synthetic data (FAST_MODE)
+        env:
+          VNNEWS_DATA_DIR: /tmp/synth
+          VNNEWS_FAST: "1"
+        run: |
+          python -m ipykernel install --user --name python3
+          python scripts/make_synthetic_data.py /tmp/synth 2000
+          python -c "import nbformat; from nbclient import NotebookClient; nb = nbformat.read('notebooks/00_complete_analysis.ipynb', 4); NotebookClient(nb, timeout=1200, kernel_name='python3', resources={'metadata': {'path': '.'}}).execute(); print('notebook OK')"
