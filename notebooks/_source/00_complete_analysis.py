@@ -540,6 +540,21 @@ ax.legend(loc="lower right")
 fig.tight_layout(); viz.save(fig, "07_model_benchmark", FIG); plt.show()
 
 # %% [markdown]
+# ### 13.0 How sure are these differences? Bootstrap confidence intervals
+#
+# One split gives one number per model. Resampling test articles 300 times (the same resamples for every
+# model, so differences are paired) gives a 95% interval for micro-F1 and for the gain over the 2024
+# Logistic Regression decision rule.
+
+# %%
+ref = "Logistic Regression @2024 decision"
+preds_all = dict(preds_te)
+preds_all[ref] = ev.predict_threshold(scores_te["Logistic Regression"], 0.5, min_one=False)
+ci = ev.bootstrap_micro_f1(Yte, preds_all, n_boot=300, seed=SEED, reference=ref)
+ci.to_csv(MET / "bootstrap_micro_f1_ci.csv")
+ci.sort_values("micro_f1", ascending=False).round(4)
+
+# %% [markdown]
 # ### 13.1 Threshold and top-k sensitivity (validation)
 
 # %%
@@ -691,6 +706,21 @@ for i, r in worst.iterrows():
     print("predicted:", ", ".join(pred[:12]))
 
 # %% [markdown]
+# ### 14.3b What an editor would see: ranked tag suggestions
+#
+# Top-10 suggestions of the best model for three random test articles, with its score; `✓` marks tags
+# the editor actually assigned.
+
+# %%
+rng_demo = np.random.default_rng(SEED)
+for i in rng_demo.choice(len(te), size=min(3, len(te)), replace=False):
+    gold = set(te.loc[i, "tag_list"]); s_row = scores_te[best_name][i]
+    top = np.argsort(-s_row)[:10]
+    print(f"--- test article {i}: {te.loc[i, 'content'][:160].strip()} ...")
+    print("    suggestions:", ", ".join(f"{inv[j]}{' ✓' if inv[j] in gold else ''} ({s_row[j]:.2f})" for j in top))
+    print("    editor tags:", ", ".join(list(gold)[:12]))
+
+# %% [markdown]
 # ### 14.4 Leakage check: near-duplicates between test and train
 #
 # After merging exact normalised duplicates, re-published stories with small edits can remain. For every
@@ -721,6 +751,7 @@ summary = {
     "decisions": decisions, "hybrid_weights_knn_lex_lr": best_w, "best_model": best_name,
     "near_duplicate_share_test": round(float(near.mean()), 4), "best_micro_f1_without_near_dups": round(m_nodup["micro_f1"], 4),
     "ablation": ablation.round(4).reset_index().to_dict(orient="records"),
+    "bootstrap_micro_f1_ci": ci.round(4).reset_index().to_dict(orient="records"),
     "test_metrics": bench[show_cols].round(4).reset_index().to_dict(orient="records"),
 }
 (MET / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")

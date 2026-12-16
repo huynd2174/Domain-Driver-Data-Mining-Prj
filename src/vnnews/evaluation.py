@@ -163,3 +163,40 @@ def binary_confusions(Y: sp.csr_matrix, P: sp.csr_matrix, cols: Sequence[int]) -
     out[:, 1, 0] = (Yd & ~Pd).sum(axis=0)
     out[:, 1, 1] = (Yd & Pd).sum(axis=0)
     return out
+
+
+def _doc_counts(Y: sp.csr_matrix, P: sp.csr_matrix):
+    Y = sp.csr_matrix(Y, dtype=np.int8); P = sp.csr_matrix(P, dtype=np.int8)
+    tp = np.asarray(Y.multiply(P).sum(axis=1)).ravel().astype(np.float64)
+    return tp, np.asarray(P.sum(axis=1)).ravel().astype(np.float64), np.asarray(Y.sum(axis=1)).ravel().astype(np.float64)
+
+
+def bootstrap_micro_f1(Y: sp.csr_matrix, preds: Dict[str, sp.csr_matrix], n_boot: int = 300,
+                       seed: int = 42, reference: Optional[str] = None) -> pd.DataFrame:
+    """Article-level bootstrap of micro-F1 for several prediction matrices.
+
+    All models share the same resampled article sets, so the interval of the
+    difference to ``reference`` is a paired comparison.
+    """
+    rng = np.random.default_rng(seed)
+    n = Y.shape[0]
+    idx = rng.integers(0, n, size=(n_boot, n))
+    counts = {k: _doc_counts(Y, P) for k, P in preds.items()}
+
+    def f1(tp, npred, ngold):
+        denom = npred + ngold
+        return np.where(denom > 0, 2 * tp / np.maximum(denom, 1e-12), 0.0)
+
+    boots = {}
+    for k, (tp, npred, ngold) in counts.items():
+        boots[k] = f1(tp[idx].sum(1), npred[idx].sum(1), ngold[idx].sum(1))
+    rows = []
+    for k, (tp, npred, ngold) in counts.items():
+        row = {"model": k, "micro_f1": float(f1(tp.sum(), npred.sum(), ngold.sum())),
+               "ci_low": float(np.percentile(boots[k], 2.5)), "ci_high": float(np.percentile(boots[k], 97.5))}
+        if reference is not None and reference in boots and k != reference:
+            d = boots[k] - boots[reference]
+            row.update({f"diff_vs_{reference}_low": float(np.percentile(d, 2.5)),
+                        f"diff_vs_{reference}_high": float(np.percentile(d, 97.5))})
+        rows.append(row)
+    return pd.DataFrame(rows).set_index("model")

@@ -70,3 +70,18 @@ def test_decision_rules_and_metrics():
     best = tune_threshold(S, Y, grid=[0.02, 0.5, 0.95])
     assert best["threshold"] in (0.02, 0.5)
     assert precision_recall_at_k(S, Y, ks=(1,))["P@1"] == 2 / 3
+
+
+def test_bootstrap_micro_f1_matches_point_estimate():
+    import numpy as np
+    import scipy.sparse as sp
+    from sklearn.metrics import f1_score
+    from vnnews import evaluation as ev
+
+    rng = np.random.default_rng(0)
+    Y = sp.csr_matrix(rng.random((200, 30)) < 0.1)
+    P = sp.csr_matrix(rng.random((200, 30)) < 0.1)
+    out = ev.bootstrap_micro_f1(Y, {"a": P, "b": Y}, n_boot=100, reference="b")
+    assert abs(out.loc["a", "micro_f1"] - f1_score(Y, P, average="micro")) < 1e-9
+    assert out.loc["a", "ci_low"] <= out.loc["a", "micro_f1"] <= out.loc["a", "ci_high"]
+    assert out.loc["b", "micro_f1"] == 1.0 and out.loc["a", "diff_vs_b_high"] < 0
