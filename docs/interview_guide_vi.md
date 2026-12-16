@@ -15,9 +15,11 @@ Bài toán: đọc nội dung bài báo và **đoán ra tập tag**. Một bài 
 **phân loại đa nhãn (multi-label)**, không phải chọn 1 trong N lớp. Vì số tag khác nhau rất lớn (hơn
 160 nghìn tag thô) nên người ta gọi là **extreme multi-label classification**.
 
-Dự án gốc (12/2024, nhóm 3 người) đã có tiền xử lý, Logistic Regression, SGD và CNN. Bản nâng cấp
-(12/2026) do mình làm lại giao thức đánh giá cho đúng, thêm phân tích dữ liệu, thêm mô hình mới và viết
-lại toàn bộ thành một notebook chạy được trên Kaggle.
+Dự án gốc (12/2024, nhóm 3 người) đã có tiền xử lý (tách từ, stopword), phân tích tag, TF-IDF +
+SGDClassifier / Logistic Regression và CNN. Bản nâng cấp (12/2026) **giữ nguyên code gốc làm nền**: chạy
+lại đúng pipeline cũ trên dữ liệu đầy đủ (Part A), rồi mới sửa giao thức đánh giá (gộp bài trùng, từ điển
+tag chỉ từ train, chọn ngưỡng trên validation), thêm phân tích dữ liệu, thêm mô hình mới và đóng gói thành
+một notebook chạy Run All trên Kaggle.
 
 ## 2. Bài toán kinh doanh
 
@@ -31,21 +33,26 @@ lại toàn bộ thành một notebook chạy được trên Kaggle.
 ## 3. Kiến trúc và luồng xử lý dữ liệu
 
 ```
-articles_training.tsv
-  → làm sạch văn bản (chữ thường, chuẩn hoá Unicode NFC, chuẩn hoá vị trí dấu "hòa"→"hoà", bỏ URL, dấu câu)
-  → tạo fingerprint, gộp bài trùng (hợp nhất tag), bỏ bài < 20 từ
+articles_training.tsv (99.850 bài)
+  PART A – chạy lại code gốc
+  → bỏ dòng trùng y hệt, bỏ bài chỉ có 1 câu            (train_data_preprocessed.ipynb)
+  → regex giữ chữ tiếng Việt, tách từ (underthesea), bỏ stopword của nhóm, chữ thường
+  → top 6.704 tag, chia 90/10 seed 23, TF-IDF 100k, OvR SGD / LR, predict()   (sol_with_ml.ipynb)
+  PART B – audit: tìm bài trùng sau chuẩn hoá (khác hoa/thường, dấu câu, tag) và đo rò rỉ
+  PART D – giao thức đã sửa, CÙNG văn bản đã tiền xử lý
+  → gộp bài trùng (hợp nhất tag), bỏ bài < 20 từ
   → chia train/val/test 80/10/10 (seed 42)
-  → từ điển tag = top-K tag phổ biến nhất CỦA TẬP TRAIN
-  → TF-IDF âm tiết 1-2 gram (fit trên train)
+  → từ điển 6.704 tag CỦA TẬP TRAIN, TF-IDF 100k fit trên train
   → các mô hình chấm điểm từng (bài, tag)
   → chọn ngưỡng hoặc top-k trên VALIDATION
-  → đánh giá một lần trên TEST, phân tích lỗi
+  → đánh giá một lần trên TEST, khoảng tin cậy bootstrap, phân tích lỗi
 ```
 
 Code nằm trong `src/vnnews/`:
 
 | File | Vai trò |
 |---|---|
+| `legacy.py` | tiền xử lý gốc của nhóm (regex, tách từ, stopword, tag), port nguyên văn |
 | `text.py` | chuẩn hoá và làm sạch tiếng Việt, fingerprint |
 | `dataset.py` | báo cáo chất lượng dữ liệu, gộp trùng, chia tập |
 | `labels.py` | tách tag, xây từ điển tag, ma trận nhãn |
@@ -127,7 +134,7 @@ __RESULTS__
 * Tag là từ khoá tự do, không phải danh mục chuẩn: "tp hcm" và "thành phố hồ chí minh" bị tính là hai
   nhãn khác nhau, nên một số "lỗi" thực ra là gợi ý chấp nhận được.
 * Chỉ mô hình hoá top-K tag; recall so với toàn bộ tag thật bị chặn trên bởi độ phủ của từ điển.
-* Chỉ một lần chia ngẫu nhiên, chưa có khoảng tin cậy.
+* Chỉ một lần chia ngẫu nhiên; có khoảng tin cậy bootstrap trên tập test nhưng chưa có cross-validation.
 * Tập `articles_testing.tsv` của môn học không có nhãn, nên không so sánh trực tiếp với bảng xếp hạng cũ.
 * Dữ liệu không có ngày đăng, nên không chia theo thời gian được; trong thực tế tag mới xuất hiện liên tục.
 
@@ -141,7 +148,93 @@ __RESULTS__
 
 ## 11. Câu hỏi phỏng vấn và câu trả lời mẫu
 
-__QA__
+**1. Bài toán này khác phân loại văn bản thông thường ở đâu?**
+Mỗi bài có nhiều nhãn cùng lúc (~20 tag) và không gian nhãn rất lớn (6.704 tag được mô hình hoá, hơn
+160 nghìn tag thô). Vì vậy không dùng softmax chọn một lớp mà chấm điểm từng tag rồi quyết định giữ bao
+nhiêu tag, và phải dùng metric đa nhãn (micro/macro/samples F1) thay cho accuracy.
+
+**2. Bản nâng cấp có bỏ code cũ không?**
+Không. Notebook chạy lại đúng pipeline gốc trước (cùng regex, tách từ, stopword, 6.704 tag, chia 90/10
+seed 23, TF-IDF 100k, OvR SGD/LR, `predict()`), so số với kết quả 2024, rồi mới sửa từng điểm và đo
+xem mỗi điểm sửa thay đổi kết quả bao nhiêu. Code gốc vẫn nằm nguyên trong `model/`.
+
+**3. Rò rỉ dữ liệu (data leakage) trong bản cũ nằm ở đâu?**
+(a) Bản cũ chỉ bỏ dòng trùng y hệt; bài đăng lại khác chữ hoa, dấu câu hoặc khác tag vẫn còn và có thể
+rơi vào cả train lẫn test. (b) Danh sách 6.704 tag đếm trên toàn bộ dữ liệu, kể cả test. (c) Ngưỡng của
+CNN được dò trên tập test, nên F1 0,448 báo cáo năm 2024 là lạc quan.
+
+**4. Vì sao cần tập validation?**
+Mọi lựa chọn (ngưỡng, số tag k, trọng số trộn) đều là "huấn luyện". Nếu chọn trên test thì test không còn
+là dữ liệu chưa thấy. Validation dùng để chọn, test chỉ chạm một lần.
+
+**5. Chọn ngưỡng hay top-k?**
+Cả hai được dò trên validation và lấy cách cho micro-F1 cao hơn. Ngưỡng chung cho phép bài dài nhận
+nhiều tag hơn; top-k đơn giản và ổn định khi điểm số giữa các bài không cùng thang đo (kNN, lexical).
+
+**6. Tại sao micro-F1 là metric chính mà vẫn báo macro-F1?**
+Micro-F1 phản ánh tổng số gợi ý đúng, gần với trải nghiệm thực tế nhưng bị tag phổ biến chi phối.
+Macro-F1 cho tag hiếm trọng số ngang tag phổ biến, cho biết mô hình có học được đuôi dài hay không.
+
+**7. Vì sao accuracy của Keras gần 0 trong bản 2024?**
+Subset accuracy yêu cầu đoán đúng hoàn toàn cả ~20 tag; gần như không bao giờ xảy ra. Metric này
+không có ý nghĩa cho bài toán này.
+
+**8. Hamming loss thấp có phải là tốt không?**
+Không nhất thiết. Ma trận nhãn rất thưa, đoán "không có tag nào" cũng có Hamming loss gần 0. Vì vậy
+mình báo cáo nhưng không dùng để xếp hạng mô hình.
+
+**9. One-vs-Rest là gì và có vấn đề gì?**
+Huấn luyện một bộ phân loại nhị phân cho mỗi tag. Ưu điểm: đơn giản, song song được. Nhược điểm: bỏ qua
+tương quan giữa các tag, và tốn bộ nhớ: lần chạy đầu trên Kaggle bị hết RAM vì `OneVsRestClassifier` giữ
+6.704 mô hình. Mình sửa bằng cách huấn luyện theo khối tag và chỉ giữ lại cột điểm số.
+
+**10. kNN tag voting hoạt động thế nào và vì sao hợp với bài toán?**
+Tìm 30 bài train giống nhất (cosine trên TF-IDF), cộng tag của chúng với trọng số độ giống bình phương.
+Không cần huấn luyện, tự nhiên xử lý được tag hiếm (chỉ cần một bài hàng xóm có tag đó), và bài báo
+thường có các bài cùng sự kiện rất giống nhau.
+
+**11. Mô hình lexical là gì?**
+Rất nhiều tag xuất hiện nguyên văn trong bài ("giá vàng"). Mô hình tìm tag có trong văn bản và chấm điểm
+bằng xác suất "tag được gán khi cụm từ đó xuất hiện", ước lượng trên train. Đơn giản, dễ giải thích, và
+cho biết tag nào chỉ cần khớp chuỗi.
+
+**12. Hybrid được trộn như thế nào? Có overfit không?**
+Tổng có trọng số của điểm kNN, lexical và LR (cùng thang [0, 1]). Trọng số chọn bằng grid search trên
+validation, không nhìn test. Chỉ 3 tham số nên rủi ro overfit thấp; khoảng tin cậy trên test cho biết
+mức chênh có thật hay không.
+
+**13. Làm sao biết mô hình A tốt hơn B thật sự hay do may mắn?**
+Bootstrap theo bài trên tập test: lấy mẫu lại bài 300 lần, mọi mô hình dùng cùng các mẫu, tính khoảng
+tin cậy 95% cho micro-F1 và cho hiệu số so với LR theo cách quyết định năm 2024. Nếu khoảng của hiệu số
+không chứa 0 thì chênh lệch đáng tin.
+
+**14. Tách từ tiếng Việt có cần không?**
+Nhóm dùng VnCoreNLP/underthesea vì tiếng Việt viết cách theo âm tiết. Mình giữ bước này và thêm thí
+nghiệm ablation: so với TF-IDF âm tiết 1-2 gram không tách từ, xem tách từ (bước tốn thời gian nhất) có
+cải thiện kết quả không. Đây là kiểu câu hỏi "chi phí có xứng với lợi ích" mà doanh nghiệp quan tâm.
+
+**15. Vì sao không dùng PhoBERT ngay?**
+Cần GPU và thời gian huấn luyện dài cho 6.704 đầu ra; mục tiêu trước hết là giao thức đánh giá đúng và
+baseline mạnh. Notebook GPU đã có sẵn TextCNN theo kiến trúc gốc và PhoBERT, nhưng chưa chạy nên mình
+không báo cáo con số nào.
+
+**16. Mô hình sai ở đâu nhiều nhất?**
+Tag hiếm (ít ví dụ train), tag trừu tượng không xuất hiện trong văn bản, bài ngắn, và tag gần nghĩa
+("tp hcm" với "thành phố hồ chí minh") bị tính là sai dù về nghiệp vụ có thể chấp nhận. Notebook có
+F1 theo nhóm tần suất, theo độ dài bài và danh sách false positive / false negative phổ biến.
+
+**17. Nếu đưa vào sản phẩm thật thì làm gì tiếp?**
+Dùng như công cụ gợi ý (biên tập viên duyệt), chuẩn hoá tag trước, chia theo thời gian để mô phỏng tag
+mới, theo dõi tỉ lệ gợi ý được chấp nhận, huấn luyện lại định kỳ, và thêm trích xuất cụm từ cho tag mới.
+
+**18. Bạn kiểm tra code thế nào?**
+Unit test trên dữ liệu tổng hợp (chuẩn hoá, gộp trùng, chia tập, mô hình, metric), và GitHub Actions
+chạy toàn bộ notebook ở chế độ nhanh trên dữ liệu tổng hợp mỗi lần push. Dữ liệu tổng hợp chỉ để kiểm
+tra code, không dùng làm kết quả.
+
+**19. Phần nào là của bạn?**
+Xem mục 14: bản gốc là của nhóm; phần nâng cấp (audit, sửa giao thức, mô hình mới, đánh giá, đóng gói)
+là phần mình làm, có dùng trợ lý AI hỗ trợ code và mình đã chạy, đọc và kiểm tra lại.
 
 ## 12. Giới thiệu dự án trong 60 giây
 
