@@ -55,13 +55,16 @@ Code nằm trong `src/vnnews/`:
 
 ## 4. Giải thích từng thuật toán
 
-**TF-IDF.** Biểu diễn bài báo bằng vector trọng số của từ/cụm từ: từ xuất hiện nhiều trong bài nhưng ít
-trong toàn bộ tập thì có trọng số cao. Mình dùng âm tiết đơn và cặp âm tiết (bigram) vì tiếng Việt viết
-cách nhau theo âm tiết, phần lớn từ có hai âm tiết, nên bigram thay thế được bước tách từ mà không cần
-VnCoreNLP (cần Java) hay pyvi (không có sẵn trên Kaggle).
+**Tách từ + TF-IDF (giữ từ code gốc).** Tiếng Việt viết cách nhau theo âm tiết, nên trước hết phải
+ghép âm tiết thành từ ("liên_bang", "giá_vàng"). Năm 2024 nhóm dùng VnCoreNLP, dự phòng bằng underthesea;
+bản nâng cấp giữ đúng pipeline đó (VnCoreNLP cần Java nên dùng underthesea), bỏ stopword theo danh sách
+tự soạn của nhóm, rồi TF-IDF 100.000 đặc trưng như notebook gốc. TF-IDF cho trọng số cao với từ xuất
+hiện nhiều trong bài nhưng ít trong toàn bộ tập. Mình có thêm thí nghiệm so sánh với TF-IDF âm tiết
+1-2 gram không tách từ để xem bước tách từ có đáng tiền không.
 
 **One-vs-Rest.** Huấn luyện một bộ phân loại nhị phân riêng cho mỗi tag ("bài này có tag X không?").
-3.000 tag thì 3.000 bộ phân loại, chạy song song.
+6.704 tag thì 6.704 bộ phân loại. Bản đầu tiên chạy trên Kaggle bị hết RAM vì `OneVsRestClassifier`
+giữ toàn bộ 6.704 mô hình; mình sửa bằng cách huấn luyện theo từng khối tag và chỉ giữ lại cột điểm số.
 
 **Multinomial Naive Bayes.** Mô hình xác suất đếm từ, rất nhanh, là baseline cổ điển cho văn bản.
 
@@ -91,7 +94,7 @@ cho test.
 * **scikit-learn, numpy, scipy, pandas, matplotlib**: có sẵn trên Kaggle, chạy CPU, không cần API key.
 * **Không dùng deep learning trong notebook chính**: mục tiêu là đánh giá công bằng và tái lập được;
   CNN/PhoBERT được tách sang notebook GPU tuỳ chọn.
-* **Ma trận thưa (sparse)**: 3.000 nhãn × ~80 nghìn bài, ma trận dày sẽ tốn bộ nhớ.
+* **Ma trận thưa (sparse)**: 6.704 nhãn × ~80 nghìn bài, ma trận dày sẽ tốn bộ nhớ.
 
 ## 6. Cách đọc các metrics
 

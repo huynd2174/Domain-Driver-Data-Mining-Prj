@@ -11,13 +11,13 @@ frequency distribution is a power law.
 
 ```mermaid
 flowchart LR
-    A[articles_training.tsv] --> B[clean_text<br/>NFC + tone canonicalisation<br/>strip URLs, punctuation]
-    B --> C[fingerprint and merge duplicates<br/>union of tags]
-    C --> D[drop stubs < 20 words]
-    D --> E[80/10/10 split, seed 42]
-    E --> F[label vocab: top-K train tags]
-    E --> G[TF-IDF 1-2 gram syllables<br/>fit on train]
-    F & G --> H[scorers: dummy, NB, LR, SVM,<br/>kNN voting, lexical, hybrid]
+    A[articles_training.tsv] --> B[original preprocessing<br/>legacy.py: regex, segmentation,<br/>custom stopwords, tag normalisation]
+    B --> C[Part A: original protocol re-run<br/>90/10 split seed 23, top-6,704 tags,<br/>TF-IDF 100k, OvR SGD / LR, predict]
+    B --> D[Part B: fingerprint duplicates<br/>merge groups, union of tags]
+    D --> E[drop stubs < 20 words]
+    E --> F[80/10/10 split, seed 42]
+    F --> G[label vocab: top-6,704 train tags<br/>TF-IDF 100k fit on train]
+    G --> H[scorers: popularity, SGD, LR, NB, SVM,<br/>kNN voting, lexical, hybrid]
     H --> I[tune threshold / top-k on val]
     I --> J[score test once]
     J --> K[metrics, per-label, error analysis]
@@ -25,37 +25,37 @@ flowchart LR
 
 ## Leakage controls
 
-| Risk | Control |
+| Risk in the 2024 protocol | Control |
 |---|---|
-| Same article in train and test | Duplicates are detected on the cleaned text and merged *before* splitting; near-duplicates (cosine ≥ 0.9) that survive are measured and reported separately. |
-| Label vocabulary from test data | Vocabulary built from the training split only. |
-| Vectoriser statistics from test data | TF-IDF fitted on training text only. |
-| Threshold chosen on test | Thresholds, top-k, and blend weights are tuned on the validation split; test is scored once. |
+| Same article in train and test (copies that differ in case, punctuation or tags survive exact-duplicate removal) | Duplicates are detected on the normalised text and merged *before* splitting; near-duplicates (cosine >= 0.9) that survive are measured and reported separately. |
+| Label vocabulary from all data, including test | Vocabulary built from the training split only. |
+| Threshold chosen on test (CNN notebook) | Thresholds, top-k and blend weights are tuned on the validation split; test is scored once. |
 
 ## Text representation
 
-Vietnamese is written with spaces between *syllables*, and most words have two syllables. Instead of a
-segmenter (VnCoreNLP needs Java; pyvi/underthesea are not on Kaggle by default) we use syllable unigrams
-and bigrams in TF-IDF, which captures most two-syllable words and common collocations. Sublinear tf and
-`max_df = 0.5` reduce the weight of very common syllables, so no stopword list is needed for modelling.
+The team's preprocessing is kept: Vietnamese syllables are joined into words by a segmenter
+(VnCoreNLP in 2024, its underthesea fallback here because VnCoreNLP needs Java), the custom dash
+stopword list is removed, and `TfidfVectorizer(max_features=100000)` is fitted on the result. An ablation
+compares this with syllable 1-2-gram TF-IDF without segmentation (`ablation_text_representation.csv`).
 
 ## Models
 
 * **Popularity (dummy):** constant scores equal to the training prevalence of each tag.
-* **Multinomial Naive Bayes, Logistic Regression, Linear SVM:** one binary classifier per tag
-  (`OneVsRestClassifier`), trained in parallel.
-* **kNN tag voting:** cosine similarity on TF-IDF, k = 30 neighbours, weights sim². Predicts any tag seen
-  in the neighbourhood; no training cost.
+* **SGDClassifier, Logistic Regression (original), Multinomial NB, Linear SVM (new):** one binary
+  classifier per tag. Training is streamed in chunks of tags that return only score columns
+  (`OvRLinear.fit_score`), because `OneVsRestClassifier` keeps all 6,704 fitted estimators in memory
+  (the first Kaggle run ran out of memory this way).
+* **kNN tag voting:** cosine similarity on TF-IDF, k = 30 neighbours, weights sim^2.
 * **Lexical match:** finds vocabulary tags that occur as whole phrases in the article and scores them by
-  P(tag assigned | phrase occurs), estimated on the training split with add-one smoothing.
-* **Hybrid:** convex combination of kNN, lexical and LR probability scores; weights chosen by grid search
-  on validation micro-F1.
+  P(tag assigned | phrase occurs), estimated on the training split with smoothing.
+* **Hybrid:** convex combination of kNN, lexical and LR scores; weights chosen by grid search on
+  validation micro-F1.
 
 ## Decision rules
 
-For every model both a global probability/score threshold and a fixed top-k are tuned on validation; the
-rule with the higher validation micro-F1 is applied to test. The 2024 setting (LR with `predict()`, i.e.
-threshold 0.5) is also reported to quantify the effect of tuning.
+For every model both a global score threshold and a fixed top-k are tuned on validation; the rule with
+the higher validation micro-F1 is applied to test. The 2024 rules (`predict()`: decision 0 for SGD,
+probability 0.5 for LR) are also reported to show the effect of tuning.
 
 ## Metrics
 

@@ -25,13 +25,17 @@ whole repository as a dataset instead, the notebook imports `src/vnnews` directl
 ## 3. Settings
 
 * Accelerator: **None (CPU)**. Nothing in the main notebook uses a GPU.
-* Internet: off is fine.
+* Internet: **on**, so the setup cell can `pip install underthesea` (the team's segmenter fallback).
+  Without internet the notebook falls back to pyvi or syllables and says so in the log.
 * Persistence: not needed.
 
 ## 4. Run
 
-* Quick check: set `FAST_MODE = True` in the setup cell (12,000-article sample, 1,000 labels).
-* Full run: `FAST_MODE = False` (all de-duplicated articles, 3,000 labels).
+* Quick check: set `FAST_MODE = True` in the setup cell, or the environment variable `VNNEWS_FAST=1`
+  (6,000-article sample, 500 labels).
+* Full run: `FAST_MODE = False` (all de-duplicated articles, 6,704 labels as in the original project).
+  Expect a few hours on CPU: segmentation of ~100k articles and two Logistic Regression runs over 6,704 labels
+  dominate.
 
 Outputs are written to `/kaggle/working/outputs/` (`figures/*.png`, `metrics/*.csv|json`,
 `unlabelled_test_predictions.tsv`).
