@@ -10,7 +10,6 @@ from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 import scipy.sparse as sp
-from sklearn.multiclass import OneVsRestClassifier
 
 
 class PopularityRanker:
@@ -27,30 +26,57 @@ class PopularityRanker:
         return np.broadcast_to(self.prior_, (n, self.prior_.size)).copy()
 
 
-class OvRLinear:
-    """One-vs-Rest wrapper around a scikit-learn binary classifier.
+def _ovr_chunk(estimator, X, Y_cols, evals):
+    """Fit one binary estimator per label column and return only their scores (float32)."""
+    from sklearn.base import clone
+    outs = [np.zeros((E.shape[0], Y_cols.shape[1]), dtype=np.float32) for E in evals]
+    for j in range(Y_cols.shape[1]):
+        y = Y_cols[:, j].toarray().ravel()
+        if y.min() == y.max():                    # label constant in train: constant score
+            for o in outs:
+                o[:, j] = float(y[0])
+            continue
+        est = clone(estimator).fit(X, y)
+        for o, E in zip(outs, evals):
+            if hasattr(est, "predict_proba"):
+                o[:, j] = est.predict_proba(E)[:, 1]
+            else:
+                o[:, j] = est.decision_function(E)
+    return outs
 
-    Uses ``predict_proba`` when available (NB, LR) and ``decision_function``
-    otherwise (LinearSVC). Scores are only compared within a model, so their
-    scale does not matter for the threshold/top-k decision layer.
+
+class OvRLinear:
+    """Memory-light One-vs-Rest: trains one binary classifier per tag in parallel
+    chunks and keeps only the score columns, never the thousands of fitted models.
+
+    ``OneVsRestClassifier`` keeps every estimator; with 6,704 tags x 100k features
+    the coefficient arrays alone need tens of GB (a Kaggle CPU kernel ran out of
+    memory). Scores are identical: ``predict_proba[:, 1]`` when the estimator has
+    it (NB, LR), ``decision_function`` otherwise (SGD, LinearSVC), so the 2024
+    ``predict()`` rule equals threshold 0.5 / 0 respectively.
     """
 
-    def __init__(self, estimator, name: str, n_jobs: int = -1):
+    def __init__(self, estimator, name: str, n_jobs: int = -1, chunk: int = 64):
         self.estimator = estimator
         self.name = name
         self.n_jobs = n_jobs
+        self.chunk = chunk
 
+    def fit_score(self, X, Y: sp.csr_matrix, evals: Sequence) -> List[np.ndarray]:
+        from joblib import Parallel, delayed
+        Yc = Y.tocsc()
+        bounds = [(a, min(a + self.chunk, Yc.shape[1])) for a in range(0, Yc.shape[1], self.chunk)]
+        parts = Parallel(n_jobs=self.n_jobs)(
+            delayed(_ovr_chunk)(self.estimator, X, Yc[:, a:b], list(evals)) for a, b in bounds)
+        return [np.hstack([p[i] for p in parts]) for i in range(len(evals))]
+
+    # fit/score API for small problems and tests (keeps the training data, not the models)
     def fit(self, X, Y: sp.csr_matrix):
-        self.clf_ = OneVsRestClassifier(self.estimator, n_jobs=self.n_jobs)
-        self.clf_.fit(X, Y)
+        self.X_, self.Y_ = X, Y
         return self
 
     def score(self, X) -> np.ndarray:
-        if hasattr(self.clf_, "predict_proba") and hasattr(self.estimator, "predict_proba"):
-            s = self.clf_.predict_proba(X)
-        else:
-            s = self.clf_.decision_function(X)
-        return np.asarray(s, dtype=np.float32)
+        return self.fit_score(self.X_, self.Y_, [X])[0]
 
 
 class KNNTagger:

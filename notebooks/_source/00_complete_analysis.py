@@ -92,7 +92,6 @@ from collections import Counter
 from sklearn import metrics
 from sklearn.model_selection import train_test_split
 from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer
-from sklearn.multiclass import OneVsRestClassifier
 from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.naive_bayes import MultinomialNB
 from sklearn.svm import LinearSVC
@@ -209,14 +208,18 @@ def original_report(name, Y_true, Y_pred, fit_s):
             "micro_f1": metrics.f1_score(Y_true, Y_pred, average="micro", zero_division=0),
             "hamming_loss": metrics.hamming_loss(Y_true, Y_pred), "fit_s": round(fit_s, 1)}
 
+# OneVsRestClassifier(...).predict() == per-tag decision_function > 0 (SGD) / predict_proba >= 0.5 (LR).
+# M.OvRLinear computes exactly those per-tag scores without keeping 6,704 fitted models in memory.
 repro = []
-for name, est in [("SGDClassifier (2024 config)", SGDClassifier(random_state=SEED)),
-                  ("LogisticRegression (2024 config)", LogisticRegression())]:
+for name, est, cut in [("SGDClassifier (2024 config)", SGDClassifier(random_state=SEED), 0.0),
+                       ("LogisticRegression (2024 config)", LogisticRegression(), 0.5)]:
     t0 = time.perf_counter()
-    clf = OneVsRestClassifier(est, n_jobs=N_JOBS).fit(Xo_tr_v, Yo_tr)
+    (S_o,) = M.OvRLinear(est, name, N_JOBS).fit_score(Xo_tr_v, Yo_tr, [Xo_te_v])
     fit_s = time.perf_counter() - t0
-    repro.append(original_report(name, Yo_te, clf.predict(Xo_te_v), fit_s))
+    P_o = sp.csr_matrix((S_o > cut) if cut == 0.0 else (S_o >= cut))
+    repro.append(original_report(name, Yo_te, P_o, fit_s))
     print(repro[-1])
+    del S_o, P_o
 repro_df = pd.DataFrame(repro).set_index("model")
 repro_df["2024 reported micro_f1"] = [0.2141, 0.3340][: len(repro_df)]
 repro_df.to_csv(MET / "original_protocol_reproduction.csv")
@@ -456,11 +459,16 @@ print(f"TF-IDF: {Xtr.shape[1]:,} features ({time.perf_counter() - t0:.0f}s)")
 results, scores_va, scores_te, timings, fitted = {}, {}, {}, {}, {}
 
 def run(name, model, fit_args, va_args, te_args):
-    t0 = time.perf_counter(); model.fit(*fit_args); t_fit = time.perf_counter() - t0
-    t0 = time.perf_counter(); scores_va[name] = model.score(*va_args); scores_te[name] = model.score(*te_args)
-    timings[name] = {"fit_s": round(t_fit, 1), "score_s": round(time.perf_counter() - t0, 1)}
-    fitted[name] = model
-    print(f"{name:<30} fit {t_fit:8.1f}s  score {timings[name]['score_s']:7.1f}s")
+    t0 = time.perf_counter()
+    if isinstance(model, M.OvRLinear):         # train once, score val + test, keep only scores
+        scores_va[name], scores_te[name] = model.fit_score(*fit_args, [va_args[0], te_args[0]])
+        timings[name] = {"fit_s": round(time.perf_counter() - t0, 1), "score_s": 0.0}
+    else:
+        model.fit(*fit_args); t_fit = time.perf_counter() - t0
+        t0 = time.perf_counter(); scores_va[name] = model.score(*va_args); scores_te[name] = model.score(*te_args)
+        timings[name] = {"fit_s": round(t_fit, 1), "score_s": round(time.perf_counter() - t0, 1)}
+        fitted[name] = model
+    print(f"{name:<30} fit+score {sum(timings[name].values()):8.1f}s")
 
 run("Popularity (dummy)", M.PopularityRanker(), (Xtr, Ytr), (Xva,), (Xte,))
 run("SGDClassifier", M.OvRLinear(SGDClassifier(random_state=SEED), "SGDClassifier", N_JOBS), (Xtr, Ytr), (Xva,), (Xte,))
@@ -572,8 +580,9 @@ for feat, (A, B, Cm) in {"segmented words (2024 preprocessing)": (Xtr, Xva, Xte)
     if feat.startswith("segmented"):
         s_va, s_te, fit_s = scores_va["Linear SVM"], scores_te["Linear SVM"], timings["Linear SVM"]["fit_s"]
     else:
-        t0 = time.perf_counter(); mdl = M.OvRLinear(LinearSVC(C=0.5), "svm", N_JOBS).fit(A, Ytr); fit_s = time.perf_counter() - t0
-        s_va, s_te = mdl.score(B), mdl.score(Cm)
+        t0 = time.perf_counter()
+        s_va, s_te = M.OvRLinear(LinearSVC(C=0.5), "svm", N_JOBS).fit_score(A, Ytr, [B, Cm])
+        fit_s = time.perf_counter() - t0
     tk = ev.tune_topk(s_va, Yva, k_max=25); th = ev.tune_threshold(s_va, Yva)
     P = ev.predict_topk(s_te, tk["k"]) if tk["micro_f1"] > th["micro_f1"] else ev.predict_threshold(s_te, th["threshold"])
     m = ev.multilabel_metrics(Yte, P, gold_te)
