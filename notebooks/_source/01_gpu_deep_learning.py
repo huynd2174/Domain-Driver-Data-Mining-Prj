@@ -41,7 +41,7 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 print("device:", DEVICE)
 OUT = data_loader.output_dir()
 
-raw = data_loader.read_articles(data_loader.find_file(data_loader.TRAIN_FILE))
+raw = data_loader.read_articles(data_loader.find_training_file())
 clean, _ = dataset.prepare(raw, min_words=20)
 clean["split"] = dataset.split(clean, seed=SEED)
 tr, va, te = (clean[clean["split"] == s].reset_index(drop=True) for s in ("train", "val", "test"))

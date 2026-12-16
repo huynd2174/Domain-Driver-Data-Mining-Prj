@@ -46,6 +46,20 @@ def find_file(name: str, roots: Iterable[str] = _DEFAULT_ROOTS, max_depth: int =
     return None
 
 
+def find_training_file(roots: Iterable[str] = _DEFAULT_ROOTS) -> Optional[Path]:
+    """Raw ``articles_training.tsv`` if present, else the team's preprocessed CSV
+    (``train_data_preprocessed*.csv``), which still carries the raw ``content`` and ``tags`` columns."""
+    p = find_file(TRAIN_FILE, roots)
+    if p is not None:
+        return p
+    for root in roots:
+        if root and Path(root).exists():
+            hits = sorted(Path(root).glob("**/train_data_preprocessed*.csv"))
+            if hits:
+                return hits[-1]
+    return None
+
+
 def output_dir() -> Path:
     """Writable output folder: /kaggle/working/outputs on Kaggle, ./outputs locally."""
     base = Path("/kaggle/working") if Path("/kaggle/working").exists() else Path(".")
@@ -61,12 +75,15 @@ def read_articles(path: Path | str, nrows: Optional[int] = None) -> pd.DataFrame
     C parser is tried first and the permissive Python parser with
     ``QUOTE_NONE`` is used as a fallback.
     """
+    sep = "," if str(path).endswith(".csv") else "\t"
     try:
-        df = pd.read_csv(path, sep="\t", nrows=nrows, dtype=str)
+        df = pd.read_csv(path, sep=sep, nrows=nrows, dtype=str)
     except pd.errors.ParserError:
-        df = pd.read_csv(path, sep="\t", nrows=nrows, dtype=str, quoting=csv.QUOTE_NONE,
+        df = pd.read_csv(path, sep=sep, nrows=nrows, dtype=str, quoting=csv.QUOTE_NONE,
                          engine="python", on_bad_lines="skip")
     df.columns = [c.strip().lower() for c in df.columns]
+    keep = [c for c in ("content", "tags") if c in df.columns]
+    df = df[keep] if keep else df
     if "content" not in df.columns:
         raise ValueError(f"{path} has no 'content' column; columns are {list(df.columns)}")
     return df

@@ -111,23 +111,35 @@ class LexicalTagger:
 
     name = "Lexical match"
 
-    def __init__(self, vocab: Sequence[str], alpha: float = 1.0, beta: float = 2.0):
+    def __init__(self, vocab: Sequence[str], alpha: float = 1.0, beta: float = 2.0, max_n: int = 6):
         self.vocab = list(vocab)
         self.alpha, self.beta = alpha, beta
         self.index = {t: i for i, t in enumerate(self.vocab)}
-        self.max_n = max((len(t.split()) for t in self.vocab), default=1)
+        self.max_n = min(max_n, max((len(t.split()) for t in self.vocab), default=1))
+        # lengths of tags starting with each first syllable -> only those n-grams are looked up
+        self.starts: Dict[str, List[int]] = {}
+        for t in self.vocab:
+            parts = t.split()
+            if len(parts) <= self.max_n:
+                self.starts.setdefault(parts[0], set()).add(len(parts))
+        self.starts = {k: sorted(v) for k, v in self.starts.items()}
 
     def _present(self, texts: Sequence[str]) -> sp.csr_matrix:
         rows, cols = [], []
-        idx = self.index
+        idx, starts = self.index, self.starts
         for r, text in enumerate(texts):
             toks = text.split()
             found = set()
-            for n in range(1, self.max_n + 1):
-                for i in range(len(toks) - n + 1):
-                    j = idx.get(" ".join(toks[i:i + n]))
-                    if j is not None:
-                        found.add(j)
+            L = len(toks)
+            for i, tok in enumerate(toks):
+                lens = starts.get(tok)
+                if not lens:
+                    continue
+                for n in lens:
+                    if i + n <= L:
+                        j = idx.get(tok if n == 1 else " ".join(toks[i:i + n]))
+                        if j is not None:
+                            found.add(j)
             rows.extend([r] * len(found))
             cols.extend(found)
         return sp.csr_matrix((np.ones(len(rows), dtype=np.float32), (rows, cols)),

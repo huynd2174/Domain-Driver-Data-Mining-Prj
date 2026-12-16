@@ -108,7 +108,7 @@ print("vnnews", vnnews.__version__, "| FAST_MODE =", FAST_MODE, "| outputs ->", 
 # notebook continues without stopword filtering in the n-gram analysis.
 
 # %%
-train_path = data_loader.find_file(data_loader.TRAIN_FILE)
+train_path = data_loader.find_training_file()
 test_path = data_loader.find_file(data_loader.TEST_FILE)
 assert train_path is not None, "articles_training.tsv not found - attach the dataset (see docs/kaggle_guide.md)"
 print("train file:", train_path); print("test file :", test_path)
