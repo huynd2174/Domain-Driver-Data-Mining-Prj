@@ -14,6 +14,14 @@ Built on the original 2024 notebooks, which are kept unchanged in `model/`.
 - K-Means (k = 6) topic clustering, now on TF-IDF with cluster descriptions.
 - CNN architecture of `sol_with_cnn_ver1.ipynb` (Keras) in `notebooks/01_gpu_deep_learning.ipynb`.
 
+- Full re-run of every original notebook step (Dec 17): tag-frequency charts, word cloud and coverage curve
+  (`dataset_analysis.ipynb`); the "knowledge mining" person-name experiment, re-run as written and fixed
+  (the 2024 check iterated over characters, hence its 0 %); unlabelled test-set preprocessing and the
+  `clf_sgdc_result.tsv` / `clf_lr_result.tsv` / `cnn_result.tsv` prediction files; the `solution_compare.ipynb`
+  chart; CNN ver1 and ver2 re-run exactly on a Kaggle GPU (`01_gpu_deep_learning.ipynb`, Parts A–C), then the
+  same CNN under the fixed protocol (Part D). Keras 3 dropped `Tokenizer`/`pad_sequences`, so exact ports live
+  in `vnnews.legacy`.
+
 ### Fixed
 - Duplicates: copies that differ in tags, case or punctuation are merged before splitting (the original
   split could place the same article in train and test).

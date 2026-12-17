@@ -163,6 +163,27 @@ print(f"average length before / after preprocessing: {len_before:,.1f} / {len_af
 orig[["preprocessed_content", "preprocessed_tags"]].head(3)
 
 # %% [markdown]
+# ### 7.1 Original test-set preprocessing (`test_data_preprocessed.ipynb`)
+#
+# The course also gave an unlabelled `articles_testing.tsv` (43,903 articles) for the class
+# leaderboard. The original notebook applies the same content preprocessing to it (no row filtering).
+# It is processed here when the file is attached; it has no tags, so it is only used to write the
+# prediction files that the 2024 notebooks produced.
+
+# %%
+unl = None
+if test_path is not None:
+    unl = data_loader.read_articles(test_path)
+    if SAMPLE_DOCS:
+        unl = unl.head(min(SAMPLE_DOCS // 4, len(unl))).reset_index(drop=True)
+    t0 = time.perf_counter()
+    unl["preprocessed_content"] = legacy.preprocess_many(unl["content"].fillna(""), STOP_ORIGINAL, n_jobs=N_JOBS)
+    print(f"unlabelled test articles: {len(unl):,} | preprocessing {time.perf_counter() - t0:.0f}s | "
+          f"avg length before/after: {unl['content'].str.len().mean():,.1f} / {unl['preprocessed_content'].str.len().mean():,.1f}")
+else:
+    print("articles_testing.tsv not attached: skipping the unlabelled test set (prediction files are not written)")
+
+# %% [markdown]
 # ## 8. Original tag analysis (`dataset_analysis.ipynb`)
 
 # %%
@@ -177,6 +198,110 @@ for thr in (2, 40, 60):
     print(f"tags used >= {thr} times: {(tag_freq_all >= thr).sum():,}")
 covered = (tag_bow[:, order_all[:legacy.ORIGINAL_TOP_TAGS]].sum(axis=1).A1 > 0).mean()
 print(f"articles covered by the top {legacy.ORIGINAL_TOP_TAGS:,} tags: {covered:.3%} (2024 notebook: 99.847%)")
+
+# %% [markdown]
+# ### 8.1 The original tag-frequency charts, word cloud and coverage curve
+#
+# Same charts as `dataset_analysis.ipynb` (frequency of every tag sorted, top 100, top 20, word cloud,
+# share of articles covered by the top-n tags), drawn in the project style.
+
+# %%
+tag_names = tag_cv.get_feature_names_out()
+sorted_counts = tag_freq_all[order_all]
+fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+axes[0].plot(sorted_counts, color=viz.PALETTE[0], lw=2)
+axes[0].set(title="All tags: occurrences, sorted", xlabel="tag rank", ylabel="occurrences", yscale="log")
+axes[1].plot(sorted_counts[:100], color=viz.PALETTE[0], lw=2, marker="o", ms=3)
+axes[1].set(title="Top 100 tags", xlabel="tag rank", ylabel="occurrences")
+top20 = pd.Series(sorted_counts[:20], index=tag_names[order_all[:20]])
+axes[2].barh(top20.index[::-1], top20.values[::-1], color=viz.PALETTE[0])
+axes[2].set(title="Top 20 tags", xlabel="occurrences"); axes[2].grid(axis="y", visible=False)
+fig.tight_layout(); viz.save(fig, "00a_original_tag_frequency", FIG); plt.show()
+top20.to_frame("occurrences")
+
+# %%
+try:
+    from wordcloud import WordCloud
+except ImportError:
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "wordcloud"], capture_output=True)
+    from wordcloud import WordCloud
+wc = WordCloud(width=1600, height=800, background_color="white", colormap="Blues", random_state=SEED)
+wc = wc.generate_from_frequencies(dict(zip(tag_names, tag_freq_all.astype(float))))
+fig, ax = plt.subplots(figsize=(12, 6)); ax.imshow(wc, interpolation="bilinear"); ax.axis("off")
+ax.set_title("Word cloud of editor tags (the original notebook's chart)")
+viz.save(fig, "00b_original_tag_wordcloud", FIG); plt.show()
+
+# %%
+cov_n, cov_pct = legacy.coverage_curve(tag_bow, step=100 if tag_bow.shape[1] > 1000 else 5)
+fig, ax = plt.subplots(figsize=(9, 4))
+ax.plot(cov_n, cov_pct, color=viz.PALETTE[0], lw=2)
+ax.axvline(legacy.ORIGINAL_TOP_TAGS, color=viz.MUTED, ls=":", lw=1.2)
+ax.text(legacy.ORIGINAL_TOP_TAGS * 1.02, min(cov_pct, default=0) + 1, f"{legacy.ORIGINAL_TOP_TAGS:,} tags", color=viz.MUTED)
+ax.set(xscale="log", xlabel="number of most frequent tags kept", ylabel="% of articles with >= 1 kept tag",
+       title="Original coverage curve: articles covered by the top-n tags")
+fig.tight_layout(); viz.save(fig, "00c_original_coverage_curve", FIG); plt.show()
+idx66 = cov_n.index(6700) if 6700 in cov_n else None
+if idx66 is not None:
+    print(f"top 6,700 tags (original printout index 66): {cov_pct[idx66]}% of articles covered (2024 notebook: 99.847%)")
+n_unc = int((tag_bow[:, order_all[:8000]].sum(axis=1).A1 == 0).sum())
+print(f"articles with none of the top 8,000 tags: {n_unc} of {tag_bow.shape[0]:,} (2024 notebook: 101 of 97,846)")
+print(f"total tags {tag_bow.shape[1]:,} | tags used for training {legacy.ORIGINAL_TOP_TAGS:,} "
+      f"({legacy.ORIGINAL_TOP_TAGS / tag_bow.shape[1]:.3%}; 2024 notebook: 6,704 of 160,939 = 4.166%)")
+
+# %% [markdown]
+# ### 8.2 Original "knowledge mining": are person names in the text used as tags?
+#
+# `dataset_analysis.ipynb` asked: *if a person's name appears in an article, is it extracted into the
+# tags?* It clustered articles with K-Means (k = 6 on `CountVectorizer(max_features=10000)`), drew a
+# 1.1 % sample stratified by cluster, ran underthesea NER, and checked whether any person name was a tag.
+# The notebook marked this section "not successful": it reported 0 % for 947 articles with names.
+#
+# Re-run exactly, the cause is visible: `check_nouns_in_tags` loops over the comma-joined *string* of
+# names, i.e. over single characters, which never equal a whole tag. The fixed version keeps full
+# `B-PER` + `I-PER` spans (the merging logic the team wrote in the notebook's last cell) and matches
+# them case-insensitively against the tags.
+
+# %%
+km_cv = CountVectorizer(max_features=10000)
+km_X = km_cv.fit_transform(orig["preprocessed_content"])
+km = KMeans(n_clusters=6, random_state=42, n_init=10)
+orig["km_cluster_2024"] = km.fit_predict(km_X)
+print("cluster sizes (CountVectorizer + K-Means, as in 2024):", orig["km_cluster_2024"].value_counts().to_dict())
+sampled = legacy.stratified_cluster_sample(orig, "km_cluster_2024", frac=0.011, seed=42)
+print(f"stratified sample: {len(sampled):,} articles (2024 notebook: 1,077)")
+
+# %%
+ner_ok = True
+try:
+    from underthesea import ner  # noqa: F401
+    t0 = time.perf_counter()
+    sampled["people_name"] = [legacy.extract_person_names_original(c) for c in sampled["content"]]
+    sampled["people_names_fixed"] = [legacy.extract_person_names_fixed(c) for c in sampled["content"]]
+    print(f"NER on {len(sampled):,} articles: {time.perf_counter() - t0:.0f}s")
+except Exception as e:  # NER needs underthesea; skip cleanly otherwise
+    ner_ok = False
+    print("underthesea NER unavailable, knowledge-mining step skipped:", repr(e)[:200])
+
+if ner_ok:
+    sampled["tags_list"] = sampled["tags"].fillna("").apply(lambda x: [t.strip() for t in x.split(",")])
+    sampled["in_tag_2024"] = [legacy.name_in_tags_original(n, t) for n, t in zip(sampled["people_name"], sampled["tags_list"])]
+    sampled["in_tag_fixed"] = [legacy.name_in_tags_fixed(n, t) for n, t in zip(sampled["people_names_fixed"], sampled["tags_list"])]
+    has_name = sampled["people_names_fixed"].map(len) > 0
+    n_names = int(sampled["people_names_fixed"].map(len).sum())
+    n_names_tagged = int(sum(sum(nm.lower() in {t.lower() for t in tl} for nm in names)
+                             for names, tl in zip(sampled["people_names_fixed"], sampled["tags_list"])))
+    km_res = pd.DataFrame({
+        "2024 code": [len(sampled), int((sampled["people_name"].str.len() > 0).sum()), int(sampled["in_tag_2024"].sum()),
+                      sampled["in_tag_2024"].mean() * 100, np.nan],
+        "fixed check": [len(sampled), int(has_name.sum()), int(sampled["in_tag_fixed"].sum()),
+                        sampled.loc[has_name, "in_tag_fixed"].mean() * 100, n_names_tagged / max(n_names, 1) * 100],
+    }, index=["articles in sample", "articles with a person name in the text", "articles where a name is also a tag",
+              "% of articles with a name where a name is a tag", "% of all extracted names that are tags"])
+    km_res.to_csv(MET / "knowledge_mining_person_names.csv")
+    display(km_res.round(1))
+    ex = sampled.loc[sampled["in_tag_fixed"], ["people_names_fixed", "tags"]].head(5)
+    for names, tags in zip(ex["people_names_fixed"], ex["tags"]):
+        print("names:", ", ".join(names[:5]), "| tags:", tags[:120])
 
 # %% [markdown]
 # ## 9. Original modelling protocol (`sol_with_ml.ipynb`)
@@ -210,20 +335,58 @@ def original_report(name, Y_true, Y_pred, fit_s):
 
 # OneVsRestClassifier(...).predict() == per-tag decision_function > 0 (SGD) / predict_proba >= 0.5 (LR).
 # M.OvRLinear computes exactly those per-tag scores without keeping 6,704 fitted models in memory.
+# predict_and_save_tags(): the 2024 notebooks also wrote clf_sgdc_result.tsv / clf_lr_result.tsv for
+# the unlabelled course test set (tags = predicted labels, "_" turned back into spaces).
+Xo_unl = vec_o.transform(unl["preprocessed_content"]) if unl is not None else None
 repro = []
-for name, est, cut in [("SGDClassifier (2024 config)", SGDClassifier(random_state=SEED), 0.0),
-                       ("LogisticRegression (2024 config)", LogisticRegression(), 0.5)]:
+for name, est, cut, out_name in [("SGDClassifier (2024 config)", SGDClassifier(random_state=SEED), 0.0, "clf_sgdc_result.tsv"),
+                                  ("LogisticRegression (2024 config)", LogisticRegression(), 0.5, "clf_lr_result.tsv")]:
     t0 = time.perf_counter()
-    (S_o,) = M.OvRLinear(est, name, N_JOBS).fit_score(Xo_tr_v, Yo_tr, [Xo_te_v])
+    evals = [Xo_te_v] + ([Xo_unl] if Xo_unl is not None else [])
+    S_all = M.OvRLinear(est, name, N_JOBS).fit_score(Xo_tr_v, Yo_tr, evals)
     fit_s = time.perf_counter() - t0
+    S_o = S_all[0]
     P_o = sp.csr_matrix((S_o > cut) if cut == 0.0 else (S_o >= cut))
     repro.append(original_report(name, Yo_te, P_o, fit_s))
     print(repro[-1])
-    del S_o, P_o
+    if Xo_unl is not None:
+        S_u = S_all[1]; P_u = (S_u > cut) if cut == 0.0 else (S_u >= cut)
+        res = pd.DataFrame({"content": unl["content"],
+                            "tags": [",".join(t.replace("_", " ") for t in mlb.classes_[row]) for row in P_u]})
+        res.to_csv(OUT / out_name, sep="\t", index=False)
+        print(f"  wrote {out_name}: {len(res):,} articles, {P_u.sum(1).mean():.2f} tags per article on average")
+        del S_u, P_u
+    del S_o, P_o, S_all
 repro_df = pd.DataFrame(repro).set_index("model")
 repro_df["2024 reported micro_f1"] = [0.2141, 0.3340][: len(repro_df)]
 repro_df.to_csv(MET / "original_protocol_reproduction.csv")
 repro_df.round(4)
+
+# %% [markdown]
+# ### 9.1 The original comparison chart (`solution_compare.ipynb`)
+#
+# The 2024 chart compared LR, SGD and CNN on samples / micro / macro F1. Here the reported 2024 values are
+# shown next to the re-run. The CNN is re-run in `01_gpu_deep_learning.ipynb` (it needs a GPU); its 2024
+# numbers were obtained with the threshold tuned on the test split.
+
+# %%
+reported_2024 = pd.DataFrame({"samples_f1": [0.2670, 0.1706, 0.3967], "micro_f1": [0.3340, 0.2141, 0.4482],
+                              "macro_f1": [0.1910, 0.0845, 0.3623]},
+                             index=["Logistic Regression", "SGDClassifier", "CNN (test-tuned threshold)"])
+rerun = pd.DataFrame({"samples_f1": repro_df["samples_f1"].values, "micro_f1": repro_df["micro_f1"].values,
+                      "macro_f1": repro_df["macro_f1 (all labels)"].values},
+                     index=["SGDClassifier", "Logistic Regression"][: len(repro_df)])
+fig, axes = plt.subplots(1, 2, figsize=(13, 4), sharey=True)
+for ax, (title, tab) in zip(axes, [("2024 reported (solution_compare.ipynb)", reported_2024),
+                                   ("re-run of the 2024 code (this notebook)", rerun.loc[[i for i in reported_2024.index if i in rerun.index]])]):
+    x = np.arange(len(tab)); w = 0.26
+    for j, col in enumerate(["samples_f1", "micro_f1", "macro_f1"]):
+        ax.bar(x + (j - 1) * w, tab[col], width=w - 0.02, color=viz.PALETTE[j], label=col.replace("_", " "))
+        for xx, v in zip(x + (j - 1) * w, tab[col]):
+            ax.text(xx, v, f"{v:.3f}", ha="center", va="bottom", fontsize=8, color=viz.TEXT)
+    ax.set_xticks(x); ax.set_xticklabels(tab.index, fontsize=9); ax.set_title(title); ax.grid(axis="x", visible=False)
+axes[0].set_ylabel("F1"); axes[0].legend(); axes[0].set_ylim(0, 0.6)
+fig.tight_layout(); viz.save(fig, "00d_original_solution_compare", FIG); plt.show()
 
 # %% [markdown]
 # # Part B. Data audit: what the original filtering missed
@@ -440,6 +603,7 @@ vec = TfidfVectorizer(max_features=legacy.ORIGINAL_TFIDF_MAX_FEATURES, dtype=np.
 Xtr = vec.fit_transform(tr["preprocessed_content"]); Xva = vec.transform(va["preprocessed_content"])
 Xte = vec.transform(te["preprocessed_content"])
 print(f"TF-IDF: {Xtr.shape[1]:,} features ({time.perf_counter() - t0:.0f}s)")
+Xunl = vec.transform(unl["preprocessed_content"]) if unl is not None else None
 
 # %% [markdown]
 # ## 12. Model benchmarking
@@ -457,11 +621,16 @@ print(f"TF-IDF: {Xtr.shape[1]:,} features ({time.perf_counter() - t0:.0f}s)")
 
 # %%
 results, scores_va, scores_te, timings, fitted = {}, {}, {}, {}, {}
+scores_unl, UNL_MODELS = {}, {"Linear SVM"}   # unlabelled course test set: best CPU model only
 
 def run(name, model, fit_args, va_args, te_args):
     t0 = time.perf_counter()
     if isinstance(model, M.OvRLinear):         # train once, score val + test, keep only scores
-        scores_va[name], scores_te[name] = model.fit_score(*fit_args, [va_args[0], te_args[0]])
+        extra = [Xunl] if (Xunl is not None and name in UNL_MODELS) else []
+        out = model.fit_score(*fit_args, [va_args[0], te_args[0]] + extra)
+        scores_va[name], scores_te[name] = out[0], out[1]
+        if extra:
+            scores_unl[name] = out[2]
         timings[name] = {"fit_s": round(time.perf_counter() - t0, 1), "score_s": 0.0}
     else:
         model.fit(*fit_args); t_fit = time.perf_counter() - t0
@@ -531,6 +700,14 @@ for name, t in [("SGDClassifier", 0.0), ("Logistic Regression", 0.5)]:
     rows.append({"model": f"{name} @2024 decision", "decision (tuned on val)": f"threshold={t} (untuned)", **m, **timings[name]})
 bench = pd.DataFrame(rows).set_index("model")
 bench.to_csv(MET / "benchmark_test.csv")
+for name, S_u in scores_unl.items():   # same decision rule as chosen on validation
+    rule = decisions[name]["rule"]
+    P_u = ev.predict_topk(S_u, int(rule.split("-")[1])) if rule.startswith("top-") else \
+        ev.predict_threshold(S_u, float(rule.split("=")[1]))
+    inv_v = np.array(vocab)
+    pd.DataFrame({"content": unl["content"], "tags": [",".join(inv_v[P_u[i].indices]) for i in range(P_u.shape[0])]}) \
+        .to_csv(OUT / f"{name.replace(' ', '_').lower()}_result.tsv", sep="\t", index=False)
+    print(f"wrote predictions of {name} for {P_u.shape[0]:,} unlabelled articles ({rule})")
 show_cols = ["decision (tuned on val)", "micro_f1", "macro_f1", "weighted_f1", "samples_f1", "micro_precision",
              "micro_recall", "recall_vs_all_gold", "jaccard_samples", "hamming_loss", "P@5", "avg_pred_tags", "fit_s"]
 bench[show_cols].sort_values("micro_f1", ascending=False).round(4)

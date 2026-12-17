@@ -104,3 +104,146 @@ def preprocess_many(contents: Iterable[str], stopwords: Set[str], n_jobs: int = 
         return [preprocess_content(c) for c in contents]
     with Pool(n_jobs, initializer=_init, initargs=(prefer, stopwords)) as pool:
         return pool.map(preprocess_content, contents, chunksize=chunksize)
+
+
+# --------------------------------------------------------------------------------------------
+# dataset_analysis.ipynb: coverage curve and the "knowledge mining" experiment
+# --------------------------------------------------------------------------------------------
+
+def coverage_curve(tag_bow, step: int = 100):
+    """Original ``content_covered_fn`` loop: % of articles with >= 1 of the top-n tags, n = step, 2*step, ..."""
+    import numpy as np
+
+    freq = np.asarray(tag_bow.sum(axis=0)).ravel()
+    order = np.argsort(-freq, kind="stable")
+    csc = tag_bow.tocsc()
+    covered = np.zeros(tag_bow.shape[0], dtype=bool)
+    ns, pct = [], []
+    prev = 0
+    for n in range(step, tag_bow.shape[1], step):
+        cols = order[prev:n]
+        covered |= np.asarray(csc[:, cols].sum(axis=1)).ravel() > 0
+        prev = n
+        ns.append(n)
+        pct.append(round(covered.mean() * 100, 3))
+    return ns, pct
+
+
+def stratified_cluster_sample(df, cluster_col: str, frac: float, seed: int = 42):
+    """Original sampling: n per cluster proportional to cluster size, ``sample(random_state=42)``."""
+    import pandas as pd
+
+    dist = df[cluster_col].value_counts()
+    total = int(frac * len(df))
+    per = (dist / dist.sum() * total).round().astype(int)
+    parts = [df[df[cluster_col] == cid].sample(n=n, random_state=seed) for cid, n in per.items()]
+    return pd.concat(parts).reset_index(drop=True)
+
+
+NER_KEEP_RE = re.compile(
+    r"[^a-zA-Záàảãạâấầẩẫậăắằẳẵặđéèẻẽẹêếềểễệíìỉĩịóòỏõọôốồổỗộơớờởỡợúùủũụưứừửữựýỳỷỹỵ"
+    r"ÁÀẢÃẠÂẤẦẨẪẬĂẮẰẲẴẶĐÉÈẺẼẸÊẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÚÙỦŨỤƯỨỪỬỮỰÝỲỶỸỴ\s]+"
+)
+
+
+def extract_person_names_original(text: str) -> str:
+    """``extract_named_entities`` as written in 2024: B-PER words only, joined with commas."""
+    from underthesea import ner  # type: ignore
+
+    text = ORIGINAL_KEEP_RE.sub(" ", text)
+    clean = NER_KEEP_RE.sub(" ", text)
+    return ",".join(w for w, _pos, _chunk, tag in ner(clean) if tag in ["B-PER"])
+
+
+def name_in_tags_original(people_name: str, tags_list) -> bool:
+    """``check_nouns_in_tags`` as written in 2024.
+
+    ``people_name`` is the comma-joined *string*, so ``any(noun in tags_list for noun in people_name)``
+    iterates over its characters. A single character is never a whole tag, which is why the 2024
+    experiment always returned 0 %.
+    """
+    return any(noun in tags_list for noun in people_name)
+
+
+def extract_person_names_fixed(text: str) -> List[str]:
+    """Person names as full B-PER + I-PER spans (the merging logic of the 2024 notebook's last cell)."""
+    from underthesea import ner  # type: ignore
+
+    clean = NER_KEEP_RE.sub(" ", ORIGINAL_KEEP_RE.sub(" ", text))
+    names, cur = [], []
+    for w, _pos, _chunk, tag in ner(clean):
+        if tag == "B-PER":
+            if cur:
+                names.append(" ".join(cur))
+            cur = [w]
+        elif tag == "I-PER" and cur:
+            cur.append(w)
+        else:
+            if cur:
+                names.append(" ".join(cur))
+            cur = []
+    if cur:
+        names.append(" ".join(cur))
+    return list(dict.fromkeys(n.strip() for n in names if n.strip()))
+
+
+def name_in_tags_fixed(names: Sequence[str], tags_list: Sequence[str]) -> bool:
+    """Case-insensitive whole-tag match of any extracted person name."""
+    tl = {t.strip().lower() for t in tags_list}
+    return any(n.lower() in tl for n in names)
+
+
+# --------------------------------------------------------------------------------------------
+# sol_with_cnn_ver1/2.ipynb: Keras ``Tokenizer`` and ``pad_sequences`` (removed in Keras 3)
+# --------------------------------------------------------------------------------------------
+
+KERAS_FILTERS = '!"#$%&()*+,-./:;<=>?@[\\]^_`{|}~\t\n'
+
+
+class KerasLikeTokenizer:
+    """Port of ``keras.preprocessing.text.Tokenizer(lower=True)`` with default settings.
+
+    Note the default filters remove ``_``, so the segmented word ``giá_vàng`` becomes two tokens,
+    exactly as in the 2024 CNN notebooks.
+    """
+
+    def __init__(self, lower: bool = True, filters: str = KERAS_FILTERS):
+        self.lower = lower
+        self._table = str.maketrans({c: " " for c in filters})
+        self.word_index = {}
+
+    def _split(self, text: str) -> List[str]:
+        if self.lower:
+            text = text.lower()
+        return text.translate(self._table).split()
+
+    def fit_on_texts(self, texts: Iterable[str]) -> "KerasLikeTokenizer":
+        from collections import Counter
+
+        counts: Counter = Counter()
+        for t in texts:
+            counts.update(self._split(t))
+        # Keras sorts by count (descending); ties keep first-seen order (Counter preserves insertion order)
+        ordered = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+        self.word_index = {w: i + 1 for i, (w, _) in enumerate(ordered)}
+        return self
+
+    def texts_to_sequences(self, texts: Iterable[str]) -> List[List[int]]:
+        wi = self.word_index
+        return [[wi[w] for w in self._split(t) if w in wi] for t in texts]
+
+
+def pad_sequences(seqs: Sequence[Sequence[int]], maxlen: int, padding: str = "post", truncating: str = "pre"):
+    """Port of ``keras.utils.pad_sequences`` (int32, value 0)."""
+    import numpy as np
+
+    out = np.zeros((len(seqs), maxlen), dtype=np.int32)
+    for i, s in enumerate(seqs):
+        if not len(s):
+            continue
+        s = s[-maxlen:] if truncating == "pre" else s[:maxlen]
+        if padding == "post":
+            out[i, : len(s)] = s
+        else:
+            out[i, -len(s):] = s
+    return out
