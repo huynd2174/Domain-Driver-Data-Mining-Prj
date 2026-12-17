@@ -784,11 +784,28 @@ print(json.dumps({k: summary[k] for k in ("decisions", "best_model", "hybrid_wei
 # %% [markdown]
 # ## 15. Key findings
 #
-# __FINDINGS__
+# Numbers below are from the full CPU run (Kaggle Version 2, 16 Dec 2026); the tables above in this
+# notebook are the source of truth for the current version.
+#
+# 1. **The 2024 code is reproducible.** Re-running it gives micro-F1 0.218 (SGD) and 0.335 (LR) against
+#    0.214 and 0.334 reported.
+# 2. **The decision rule held the 2024 models back.** `predict()` keeps 1.4-2.6 tags per article
+#    (precision 0.81-0.90, recall 0.12-0.20). A threshold tuned on validation lifts SGD from 0.218 to 0.556.
+# 3. **Linear SVM on the original preprocessing is the best single model**: micro-F1 0.588, macro-F1 0.519,
+#    P@1 0.90, and the best F1 in every tag-frequency bucket.
+# 4. **Tags are mostly extractive (86 %)** but phrase matching alone reaches only 0.425: many matching
+#    phrases are not tagged, and generic tags ("năm", "tp hcm") cause most false positives.
+# 5. **Leakage through exact duplicates was small** (26 test articles, 0.27 %); near-duplicates are more
+#    common (15 % of test) and lower the best score only from 0.588 to 0.565 when removed.
 #
 # ## 16. Recommendations
 #
-# __RECOMMENDATIONS__
+# * Serve tags as a **ranked suggestion list** that editors confirm; the first suggestions are reliable,
+#   the full set needs review.
+# * Always choose thresholds / top-k on held-out data; it mattered more than the model class.
+# * Normalise tags (synonyms, abbreviations) and stop-list generic tags before training.
+# * Add keyphrase extraction or a larger vocabulary: about half of the editors' tags fall outside the
+#   6,704 most frequent ones.
 #
 # ## 17. Limitations
 #

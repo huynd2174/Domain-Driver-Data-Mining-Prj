@@ -44,4 +44,24 @@ December 2024).
 
 ## 4. Score after the upgrade
 
-__AFTER__
+Scored on 2026-12-17 after the full Kaggle run (Version 2). Self-assessment; the reasons say what is
+still missing.
+
+| Criterion | Max | Before | After | Reason |
+|---|---|---|---|---|
+| Data Analysis | 25 | 10 | 21 | Original tag analysis re-run and checked (99.847 % coverage reproduced); data audit, long tail, vocabulary ceiling, extractiveness, co-occurrence, interpreted clusters, error analysis. Missing: time trends (no dates in the data). |
+| Business Understanding | 15 | 3 | 11 | Framed as editor tag suggestion; precision/recall and P@k read in that light; recommendations. Missing: no editor feedback or acceptance data. |
+| Technical Implementation | 15 | 6 | 13 | Original code ported and reproduced; leakage fixed; validation-tuned decisions; 8 models incl. SVM, kNN, lexical, hybrid; memory-safe One-vs-Rest; bootstrap CIs; tests. Missing: GPU models not run. |
+| Data Visualization | 15 | 4 | 11 | Consistent palette and annotated figures (11 in the notebook, 3 headline charts in the repo). Missing: EDA figures live in the Kaggle output only. |
+| Reproducibility | 10 | 2 | 8 | One Run-All notebook, dataset auto-detection, seeds, minimal requirements, CI smoke run. Missing: the full CPU run takes about 8 hours. |
+| Documentation | 10 | 4 | 9 | English README with original-to-upgrade mapping, methodology, data dictionary, Kaggle guide, changelog, Vietnamese interview guide. |
+| Portfolio Value | 10 | 4 | 8 | Defensible numbers and an honest story (reproduce, then fix). Missing: no demo app, deep models not run. |
+| **Total** | **100** | **33** | **81** | |
+
+### Measured impact of the issues in section 2
+
+* Issue 1 (duplicates): after the original filters, 127 normalised duplicate groups (257 articles) remained;
+  26 test articles of the original split (0.27 %) had an identical copy in training. Small.
+* Issues 3–4 (threshold): the largest effect. With the same split and model, a validation-tuned threshold
+  takes SGD from 0.218 to 0.556 micro-F1 and LR from 0.320 to 0.458.
+* Issue 8: the README now lists only models that exist in the code (Linear SVM was added for real).

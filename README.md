@@ -8,9 +8,17 @@ a data audit, extended EDA, stronger models and error analysis.
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue) ![scikit-learn](https://img.shields.io/badge/scikit--learn-1.3%2B-orange)
 
 > **Status.** Original course project: December 2024 (team of three). Upgrade: December 2026 (this branch).
-> Every number below comes from a full run of `notebooks/00_complete_analysis.ipynb` on Kaggle (CPU,
-> private notebook). The GPU notebook (TextCNN, PhoBERT) has **not** been executed yet and reports no
-> results.
+> Every number below comes from a full run of `notebooks/00_complete_analysis.ipynb` on Kaggle (CPU, all
+> 99,850 articles, 8.1 hours, private notebook, Version 2 of 16 Dec 2026). Tables:
+> [`reports/metrics/`](reports/metrics). The GPU notebook (TextCNN, PhoBERT) has **not** been executed and
+> reports no results.
+
+**Headline.** The 2024 code was re-run and reproduces its reported scores (Logistic Regression micro-F1
+0.335 vs 0.334 reported). Under a leakage-controlled protocol with decisions tuned on validation, the
+best model, a One-vs-Rest Linear SVM on the team's original preprocessing, reaches **micro-F1 0.588 and
+macro-F1 0.519** on 6,704 tags, against 0.320 / 0.171 for the 2024 Logistic Regression setup on the same
+split. Most of the gain comes from choosing the decision threshold on validation instead of using
+`predict()`.
 
 ## Table of contents
 
@@ -93,11 +101,33 @@ Details: [docs/methodology.md](docs/methodology.md).
 
 ## 6. Data audit
 
-__AUDIT__
+| Check | Result |
+|---|---|
+| Rows in `articles_training.tsv` | 99,850 |
+| Exact duplicate rows / single-sentence articles (original filters) | 728 / 1,180 dropped, 97,942 left |
+| Duplicate groups after normalising case, punctuation and Unicode | 127 groups, 257 articles; 76 groups have conflicting tag lists |
+| Test articles of the original 90/10 split with an identical copy in its training split | 26 (0.27 %) |
+| Stubs under 20 words dropped | 25 |
+| Articles in the fixed protocol | 97,787 (train 78,229 / val 9,779 / test 9,779) |
+| Most repeated contents | video placeholders such as "Mời quý vị và các bạn đón xem video dưới đây" (115 copies) |
+
+Exact-duplicate leakage in the 2024 split was small. The bigger issues were procedural: the tag
+vocabulary was counted on all data, and the CNN threshold was tuned on the test split.
 
 ## 7. Exploratory analysis
 
-__EDA__
+* **Tags per article:** 19.97 on average (97.7 % of articles have exactly 20).
+* **Long tail:** 160,966 distinct tags; in the training split 39.4 % of tags occur once. The 6,704 tags
+  used in 2024 cover 99.85 % of articles but only 53.1 % of tag occurrences, so 52.8 % of test tags lie
+  inside the vocabulary. This caps recall against all gold tags.
+* **Extractiveness:** 86.1 % of tag occurrences appear verbatim in their article. Tag suggestion is
+  largely a phrase-selection problem, which motivates the lexical matcher.
+* **Co-occurrence:** strong pairs such as P(israel | hezbollah) = 0.91, P(liên bang nga | ukraine) = 0.81,
+  P(điểm chuẩn | trúng tuyển) = 0.78.
+* **Length:** median 525 syllables after cleaning, 90th percentile 1,175.
+* **Topics (the original K-Means, k = 6, now interpreted):** entertainment and technology, government and
+  economy, accidents and crime (storms, police), world and markets (Israel, Russia, gold price), sport,
+  and university admissions. The cosine silhouette is low (0.024): the topics overlap heavily.
 
 ## 8. Preprocessing
 
@@ -123,7 +153,7 @@ groups with the union of their tags, and removal of stubs under 20 words.
 | Linear SVM (OvR) | Hinge loss, C = 0.5 | new |
 | kNN tag voting | Tags of the 30 most similar training articles, weighted by similarity² | new |
 | Lexical matcher | Tags that appear as phrases in the text, scored by P(tag assigned \| phrase occurs) on train | new |
-| Hybrid | Blend of kNN, lexical and LR scores, weights chosen on validation | new |
+| Hybrid | Blend of kNN, lexical and Platt-calibrated Linear SVM scores, weights chosen on validation (Version 2 blended LR instead and lost to SVM alone) | new |
 | TextCNN / PhoBERT | GPU notebook, not executed yet | original architecture / new |
 
 One-vs-Rest over 6,704 labels is trained in streamed chunks that keep only the score columns
@@ -140,22 +170,78 @@ One-vs-Rest over 6,704 labels is trained in streamed chunks that keep only the s
 
 ## 11. Results
 
-__RESULTS__
+![Original models: reported, reproduced and fixed](reports/figures/reported_original_vs_fixed.png)
+
+**Original protocol, re-run** (90/10 split, seed 23, `predict()`):
+
+| Model | 2024 reported micro-F1 | Re-run micro-F1 | Re-run macro-F1 | Re-run samples-F1 |
+|---|---|---|---|---|
+| SGDClassifier | 0.214 | 0.218 | 0.086 | 0.175 |
+| Logistic Regression | 0.334 | 0.335 | 0.187 | 0.270 |
+
+**Fixed protocol** (de-duplicated 80/10/10 split, train-only vocabulary, decision tuned on validation,
+test scored once; 6,704 tags, 9,779 test articles):
+
+| Model | Decision | micro-F1 | macro-F1 | samples-F1 | Precision | Recall | P@1 | P@5 | Fit (s) |
+|---|---|---|---|---|---|---|---|---|---|
+| **Linear SVM** | threshold | **0.588** | **0.519** | **0.555** | 0.567 | 0.610 | 0.897 | 0.728 | 2,697 |
+| SGDClassifier | threshold | 0.556 | 0.467 | 0.530 | 0.537 | 0.576 | 0.853 | 0.678 | 782 |
+| Hybrid (kNN + lexical + LR, v2) | threshold | 0.527 | 0.408 | 0.491 | 0.507 | 0.550 | 0.864 | 0.684 | – |
+| kNN tag voting | threshold | 0.475 | 0.384 | 0.439 | 0.458 | 0.494 | 0.836 | 0.601 | 103 |
+| Logistic Regression | top-10 | 0.458 | 0.327 | 0.443 | 0.471 | 0.446 | 0.812 | 0.626 | 4,059 |
+| Lexical match | top-13 | 0.425 | 0.358 | 0.408 | 0.385 | 0.474 | 0.697 | 0.542 | 88 |
+| Multinomial NB | top-12 | 0.312 | 0.183 | 0.301 | 0.294 | 0.334 | 0.553 | 0.413 | 404 |
+| Popularity (dummy) | threshold | 0.025 | 0.000 | 0.024 | 0.020 | 0.033 | 0.075 | 0.035 | 0 |
+| *Logistic Regression, 2024 rule (p ≥ 0.5)* | untuned | 0.320 | 0.171 | 0.255 | 0.809 | 0.199 | | | |
+| *SGDClassifier, 2024 rule (score > 0)* | untuned | 0.218 | 0.086 | 0.174 | 0.903 | 0.124 | | | |
+
+![Model benchmark](reports/figures/reported_model_benchmark.png)
+
+**Ablation (Linear SVM).** Syllable 1-2-grams without the segmenter (300k features, sublinear TF-IDF)
+reached micro-F1 0.602 vs 0.588 for the original segmented words (100k features), but took 3.8 h to train
+instead of 45 min and changed two things at once. The notebook now compares both at the same 100k
+budget, one change at a time.
+
+![F1 by tag frequency](reports/figures/reported_f1_by_frequency.png)
 
 Figures are in [`reports/figures/`](reports/figures) and metric tables in
 [`reports/metrics/`](reports/metrics).
 
 ## 12. Error analysis
 
-__ERRORS__
+* **Rare tags:** per-tag F1 of Linear SVM rises from 0.48 (26–50 training examples) to 0.76 (>1,000).
+  Logistic Regression collapses on rare tags (0.16), which is why it ranks below SGD and SVM.
+* **Generic tags cause most false positives:** "năm" (691 false positives, precision 0.37), "tp hcm",
+  "bão", "học sinh", "hội nghị". These words appear in many articles where editors did not tag them
+  (P(tagged | word in text) = 0.12 for "năm").
+* **Vocabulary ceiling:** only 52.8 % of test tags are inside the 6,704-tag vocabulary, so recall
+  against all gold tags is 0.32 for the best model even though in-vocabulary recall is 0.61.
+* **Near-duplicates:** 15.3 % of test articles have a training article with cosine ≥ 0.9 (re-published
+  stories). Without them Linear SVM scores 0.565 micro-F1 instead of 0.588, so near-duplicates inflate
+  the score a little but do not explain it.
 
 ## 13. Key findings
 
-__FINDINGS__
+1. The 2024 notebooks are reproducible: re-running them gives micro-F1 within 0.004 of the reported values.
+2. The 2024 models were held back by the decision rule, not by the model class: `predict()` keeps only
+   1.4–2.6 tags per article (precision 0.81–0.90, recall 0.12–0.20). Tuning one global threshold on
+   validation lifts SGD from 0.218 to 0.556 micro-F1.
+3. A Linear SVM on the team's original preprocessing is the best single model (0.588 micro-F1, 0.519
+   macro-F1) and is strongest on rare tags.
+4. Editors' tags are mostly extractive (86 %), but simple phrase matching (0.425) is far behind learned
+   models because many matching phrases are not tagged.
+5. Leakage through exact duplicates in the old split was small (0.27 % of test); near-duplicates are more
+   common (15 %) and are reported separately.
 
 ## 14. Recommendations
 
-__RECOMMENDATIONS__
+* Use the model as a **ranked suggestion list** for editors: at P@1 = 0.90 and P@5 = 0.73 the first
+  suggestions are usually right, while the full predicted set needs review.
+* Always tune the decision rule on held-out data; it mattered more than the choice of model.
+* Normalise tags (synonyms such as "tp hcm" and "thành phố hồ chí minh") and add a stop-list of generic
+  tags before training; generic tags produce most false positives.
+* Extend the vocabulary or add keyphrase extraction: half of the editors' tags are outside the 6,704 most
+  frequent ones.
 
 ## 15. Limitations
 

@@ -48,8 +48,10 @@ compares this with syllable 1-2-gram TF-IDF without segmentation (`ablation_text
 * **kNN tag voting:** cosine similarity on TF-IDF, k = 30 neighbours, weights sim^2.
 * **Lexical match:** finds vocabulary tags that occur as whole phrases in the article and scores them by
   P(tag assigned | phrase occurs), estimated on the training split with smoothing.
-* **Hybrid:** convex combination of kNN, lexical and LR scores; weights chosen by grid search on
-  validation micro-F1.
+* **Hybrid:** convex combination of kNN, lexical and Linear SVM scores. SVM decision values are mapped
+  to [0, 1] with one Platt sigmoid fitted on validation cells; weights are chosen by grid search on
+  validation micro-F1. (Kaggle Version 2 blended LR probabilities instead; that blend scored 0.527 and
+  lost to Linear SVM alone, 0.588.)
 
 ## Decision rules
 

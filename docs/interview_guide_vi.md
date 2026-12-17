@@ -117,7 +117,45 @@ cho test.
 
 ## 7. Kết quả thực nghiệm
 
-__RESULTS__
+Số liệu từ lần chạy đầy đủ trên Kaggle (CPU, toàn bộ 99.850 bài, 8,1 giờ, notebook Private, Version 2
+ngày 16/12/2026). Bảng gốc nằm trong `reports/metrics/`.
+
+**Chạy lại code gốc (chia 90/10 seed 23, `predict()`):**
+
+| Mô hình | Năm 2024 báo cáo | Chạy lại |
+|---|---|---|
+| SGDClassifier | micro-F1 0,214 | 0,218 |
+| Logistic Regression | micro-F1 0,334 | 0,335 |
+
+→ Code gốc tái lập được, chênh lệch dưới 0,005.
+
+**Giao thức đã sửa (6.704 tag, 9.779 bài test, quy tắc quyết định chọn trên validation):**
+
+| Mô hình | micro-F1 | macro-F1 | P@1 | P@5 |
+|---|---|---|---|---|
+| Linear SVM | **0,588** | **0,519** | 0,90 | 0,73 |
+| SGDClassifier | 0,556 | 0,467 | 0,85 | 0,68 |
+| Hybrid v2 (kNN + lexical + LR) | 0,527 | 0,408 | 0,86 | 0,68 |
+| kNN tag voting | 0,475 | 0,384 | 0,84 | 0,60 |
+| Logistic Regression | 0,458 | 0,327 | 0,81 | 0,63 |
+| Lexical match | 0,425 | 0,358 | 0,70 | 0,54 |
+| Multinomial NB | 0,312 | 0,183 | 0,55 | 0,41 |
+| Popularity (dummy) | 0,025 | 0,000 | 0,08 | 0,04 |
+| LR theo cách quyết định 2024 (p ≥ 0,5) | 0,320 | 0,171 | | |
+
+Cách đọc nhanh:
+* Cùng một mô hình SGD, chỉ đổi cách chọn ngưỡng (dò trên validation thay vì `predict()`) đã tăng
+  micro-F1 từ 0,218 lên 0,556. `predict()` chỉ giữ 1,4–2,6 tag mỗi bài nên precision cao (0,81–0,90)
+  nhưng recall rất thấp (0,12–0,20).
+* Linear SVM tốt nhất ở mọi nhóm tần suất tag (F1 0,48 với tag có 26–50 ví dụ, 0,76 với tag > 1.000 ví dụ).
+* Chỉ 52,8 % tag của tập test nằm trong 6.704 tag phổ biến, nên recall so với toàn bộ tag thật tối đa
+  cũng thấp (mô hình tốt nhất: 0,32).
+* Rò rỉ do bài trùng y hệt trong cách chia cũ nhỏ (26 bài, 0,27 % tập test). Bài gần trùng (cosine ≥ 0,9)
+  chiếm 15,3 %; bỏ chúng đi thì SVM còn 0,565.
+* Thí nghiệm phụ: TF-IDF âm tiết 1-2 gram (300k đặc trưng) được 0,602 so với 0,588 của tách từ, nhưng
+  huấn luyện lâu gấp 5 lần và đổi hai thứ cùng lúc; bản mới so sánh lại với cùng 100k đặc trưng.
+* Số liệu CNN 0,448 năm 2024 không so sánh được vì ngưỡng dò trên tập test; notebook GPU chưa chạy nên
+  chưa có số CNN mới.
 
 ## 8. Những lỗi thường gặp (và dự án đã sửa)
 
@@ -238,11 +276,34 @@ là phần mình làm, có dùng trợ lý AI hỗ trợ code và mình đã ch�
 
 ## 12. Giới thiệu dự án trong 60 giây
 
-__PITCH60__
+"Đây là project nhóm năm 2024 về gợi ý tag cho bài báo tiếng Việt: mỗi bài có khoảng 20 tag và có
+6.704 tag phổ biến cần dự đoán. Năm 2026 em nâng cấp lại từ chính code của nhóm. Bước đầu em chạy lại
+pipeline gốc trên toàn bộ 99.850 bài và ra đúng số cũ, Logistic Regression micro-F1 khoảng 0,33. Sau đó
+em sửa giao thức đánh giá: gộp bài trùng trước khi chia, từ điển tag chỉ lấy từ tập train, chọn ngưỡng
+trên tập validation thay vì dùng `predict()`. Riêng việc chọn ngưỡng đúng cách đã đưa SGD từ 0,22 lên
+0,56. Mô hình tốt nhất là Linear SVM với micro-F1 0,588 và macro-F1 0,519, gợi ý đầu tiên đúng 90 %.
+Toàn bộ chạy lại được bằng một notebook Run All trên Kaggle, có test và CI." 
 
 ## 13. Giới thiệu dự án trong 3 phút
 
-__PITCH180__
+1. **Bối cảnh (20 giây).** Báo điện tử gắn khoảng 20 tag cho mỗi bài để tạo trang chủ đề và gợi ý bài
+   liên quan. Bài toán là đọc nội dung và gợi ý tag: phân loại đa nhãn với 6.704 tag, phân bố đuôi dài
+   (160 nghìn tag thô, 39 % tag chỉ dùng một lần).
+2. **Dự án gốc (30 giây).** Nhóm 3 người làm năm 2024: tách từ bằng VnCoreNLP/underthesea, bỏ stopword,
+   TF-IDF 100k, One-vs-Rest SGD và Logistic Regression, thêm CNN. Kết quả báo cáo: LR micro-F1 0,334,
+   CNN 0,448.
+3. **Em làm gì (60 giây).** Em không viết lại từ đầu mà chạy lại đúng code gốc trước, ra 0,335, khớp số
+   cũ. Rồi em kiểm tra từng bước: (a) bài trùng sau khi chuẩn hoá có thể nằm cả ở train và test; (b) danh
+   sách tag đếm trên toàn bộ dữ liệu; (c) ngưỡng CNN dò trên tập test; (d) LR dùng ngưỡng 0,5 mặc định nên
+   chỉ đoán 2–3 tag mỗi bài. Em sửa bằng cách gộp bài trùng, chia train/val/test, mọi quyết định chọn trên
+   validation, test chỉ chạm một lần. Em thêm Linear SVM, kNN, mô hình khớp cụm từ và mô hình trộn, cùng
+   khoảng tin cậy bootstrap.
+4. **Kết quả (40 giây).** Chọn ngưỡng đúng cách là thay đổi lớn nhất: SGD từ 0,218 lên 0,556. Linear SVM
+   tốt nhất: micro-F1 0,588, macro-F1 0,519, gợi ý đầu tiên đúng 90 %, top 5 đúng 73 %. Rò rỉ do trùng lặp
+   hoá ra nhỏ (0,27 % tập test), em báo cáo trung thực chứ không phóng đại.
+5. **Bài học và hướng tiếp (30 giây).** Đánh giá đúng quan trọng hơn đổi mô hình. Giới hạn lớn nhất là
+   một nửa tag thật nằm ngoài 6.704 tag, nên bước tiếp theo là chuẩn hoá tag và trích xuất cụm từ; mô hình
+   sâu (PhoBERT) có notebook GPU nhưng em chưa chạy nên chưa nói số.
 
 ## 14. Trình bày đóng góp cá nhân trung thực
 
