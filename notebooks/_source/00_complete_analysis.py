@@ -453,7 +453,7 @@ print(f"TF-IDF: {Xtr.shape[1]:,} features ({time.perf_counter() - t0:.0f}s)")
 # | Linear SVM (OvR) | new (listed in the 2024 README, absent from the code) | liblinear max-margin |
 # | kNN tag voting | new | tags of the 30 most similar training articles |
 # | Lexical match | new | P(tag assigned / tag phrase occurs in text), learned on train |
-# | Hybrid | new | blend of kNN + lexical + LR, weights tuned on validation |
+# | Hybrid | new | blend of kNN + lexical + calibrated Linear SVM, weights tuned on validation |
 
 # %%
 results, scores_va, scores_te, timings, fitted = {}, {}, {}, {}, {}
@@ -481,19 +481,29 @@ lex = fitted["Lexical match"]
 
 # %% [markdown]
 # ### Hybrid: blend weights tuned on validation
+#
+# The first full run blended kNN, lexical and Logistic Regression, because LR outputs probabilities;
+# the blend (micro-F1 0.527) lost to Linear SVM alone (0.588). Linear SVM scores are unbounded, so they
+# are first mapped to [0, 1] with one Platt sigmoid fitted on validation cells, then blended with kNN
+# and lexical scores. Weights are chosen on validation micro-F1.
 
 # %%
-parts = ["kNN tag voting", "Lexical match", "Logistic Regression"]
+cal_svm = M.SigmoidCalibrator(seed=SEED).fit(scores_va["Linear SVM"], Yva)
+print(f"SVM sigmoid: a={cal_svm.a_:.3f}, b={cal_svm.b_:.3f}")
+svm_va, svm_te = cal_svm.transform(scores_va["Linear SVM"]), cal_svm.transform(scores_te["Linear SVM"])
+parts_va = [scores_va["kNN tag voting"], scores_va["Lexical match"], svm_va]
+parts_te = [scores_te["kNN tag voting"], scores_te["Lexical match"], svm_te]
 grid = [(a, b, round(1 - a - b, 2)) for a in np.arange(0, 1.01, 0.1) for b in np.arange(0, 1.01 - a, 0.1)]
 best_w, best_f = None, -1
 for w in grid:
-    f = ev.tune_topk(M.blend([scores_va[p] for p in parts], w), Yva, k_max=25)["micro_f1"]
+    f = ev.tune_topk(M.blend(parts_va, w), Yva, k_max=25)["micro_f1"]
     if f > best_f:
         best_w, best_f = w, f
 best_w = tuple(round(float(x), 2) for x in best_w)
-print("best blend weights (kNN, lexical, LR):", best_w, f"| val micro-F1 {best_f:.4f}")
-scores_va["Hybrid"] = M.blend([scores_va[p] for p in parts], best_w)
-scores_te["Hybrid"] = M.blend([scores_te[p] for p in parts], best_w)
+print("best blend weights (kNN, lexical, calibrated SVM):", best_w, f"| val micro-F1 {best_f:.4f}")
+scores_va["Hybrid"] = M.blend(parts_va, best_w)
+scores_te["Hybrid"] = M.blend(parts_te, best_w)
+del svm_va, svm_te, parts_va, parts_te
 timings["Hybrid"] = {"fit_s": 0.0, "score_s": 0.0}
 
 # %% [markdown]
@@ -582,27 +592,41 @@ fig.tight_layout(); viz.save(fig, "08_threshold_topk", FIG); plt.show()
 # %% [markdown]
 # ### 13.2 Ablation: original word segmentation vs syllable n-grams
 #
-# Does the expensive segmentation step help? Linear SVM is re-trained on syllable unigrams + bigrams of
-# the cleaned text (no segmenter, no stopword list) with the same split and labels.
+# Does the expensive segmentation step help? Linear SVM is re-trained with the same split, labels and
+# **the same 100,000-feature budget**, changing one thing at a time:
+#
+# 1. the original setting (segmented words, plain TF-IDF);
+# 2. segmented words with sublinear tf and `max_df=0.5` (weighting only);
+# 3. syllable unigrams + bigrams of the cleaned text, same weighting (no segmenter, no stopword list).
+#
+# (The first full run compared against 300,000 syllable features, which mixed two changes and took
+# 3.8 hours.)
 
 # %%
-vec_syl = TfidfVectorizer(token_pattern=r"(?u)\b\w+\b", ngram_range=(1, 2), min_df=3, max_df=0.5,
-                          sublinear_tf=True, max_features=300000, dtype=np.float32)
-Xtr_s = vec_syl.fit_transform(tr["text"]); Xva_s = vec_syl.transform(va["text"]); Xte_s = vec_syl.transform(te["text"])
+tfidf_kw = dict(ngram_range=(1, 1), sublinear_tf=True, max_df=0.5, max_features=legacy.ORIGINAL_TFIDF_MAX_FEATURES, dtype=np.float32)
+variants = {
+    "segmented words, plain TF-IDF (2024)": None,
+    "segmented words, sublinear TF-IDF": (TfidfVectorizer(token_pattern=r"(?u)\b\w+\b", **tfidf_kw), "preprocessed_content"),
+    "syllable 1-2-grams, sublinear TF-IDF": (TfidfVectorizer(token_pattern=r"(?u)\b\w+\b", min_df=3,
+                                             **{**tfidf_kw, "ngram_range": (1, 2)}), "text"),
+}
 abl_rows = []
-for feat, (A, B, Cm) in {"segmented words (2024 preprocessing)": (Xtr, Xva, Xte),
-                         "syllable 1-2-grams (no segmenter)": (Xtr_s, Xva_s, Xte_s)}.items():
-    if feat.startswith("segmented"):
-        s_va, s_te, fit_s = scores_va["Linear SVM"], scores_te["Linear SVM"], timings["Linear SVM"]["fit_s"]
+for feat, spec in variants.items():
+    if spec is None:
+        s_va, s_te, fit_s, n_feat = scores_va["Linear SVM"], scores_te["Linear SVM"], timings["Linear SVM"]["fit_s"], Xtr.shape[1]
     else:
+        v, col = spec
+        A = v.fit_transform(tr[col]); B = v.transform(va[col]); Cm = v.transform(te[col]); n_feat = A.shape[1]
         t0 = time.perf_counter()
         s_va, s_te = M.OvRLinear(LinearSVC(C=0.5), "svm", N_JOBS).fit_score(A, Ytr, [B, Cm])
         fit_s = time.perf_counter() - t0
+        del A, B, Cm
     tk = ev.tune_topk(s_va, Yva, k_max=25); th = ev.tune_threshold(s_va, Yva)
     P = ev.predict_topk(s_te, tk["k"]) if tk["micro_f1"] > th["micro_f1"] else ev.predict_threshold(s_te, th["threshold"])
     m = ev.multilabel_metrics(Yte, P, gold_te)
-    abl_rows.append({"features": feat, "n_features": A.shape[1], "micro_f1": m["micro_f1"], "macro_f1": m["macro_f1"],
+    abl_rows.append({"features": feat, "n_features": n_feat, "micro_f1": m["micro_f1"], "macro_f1": m["macro_f1"],
                      "samples_f1": m["samples_f1"], "fit_s": round(fit_s, 1)})
+    print(abl_rows[-1])
 ablation = pd.DataFrame(abl_rows).set_index("features"); ablation.to_csv(MET / "ablation_text_representation.csv")
 ablation.round(4)
 
@@ -748,14 +772,14 @@ summary = {
     "data": {"raw_rows": int(len(raw)), "after_original_filters": int(len(orig)), "after_dedup_merge": int(len(clean)),
              "train": len(tr), "val": len(va), "test": len(te), "labels": len(vocab), "tfidf_features": int(Xtr.shape[1]),
              "test_tag_coverage": round(cov_tag, 4), "mean_tag_in_text_share": round(float(present.mean()), 4)},
-    "decisions": decisions, "hybrid_weights_knn_lex_lr": best_w, "best_model": best_name,
+    "decisions": decisions, "hybrid_weights_knn_lex_svm": best_w, "best_model": best_name,
     "near_duplicate_share_test": round(float(near.mean()), 4), "best_micro_f1_without_near_dups": round(m_nodup["micro_f1"], 4),
     "ablation": ablation.round(4).reset_index().to_dict(orient="records"),
     "bootstrap_micro_f1_ci": ci.round(4).reset_index().to_dict(orient="records"),
     "test_metrics": bench[show_cols].round(4).reset_index().to_dict(orient="records"),
 }
 (MET / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-print(json.dumps({k: summary[k] for k in ("decisions", "best_model", "hybrid_weights_knn_lex_lr")}, ensure_ascii=False, indent=1))
+print(json.dumps({k: summary[k] for k in ("decisions", "best_model", "hybrid_weights_knn_lex_svm")}, ensure_ascii=False, indent=1))
 
 # %% [markdown]
 # ## 15. Key findings

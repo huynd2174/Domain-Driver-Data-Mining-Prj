@@ -85,3 +85,17 @@ def test_bootstrap_micro_f1_matches_point_estimate():
     assert abs(out.loc["a", "micro_f1"] - f1_score(Y, P, average="micro")) < 1e-9
     assert out.loc["a", "ci_low"] <= out.loc["a", "micro_f1"] <= out.loc["a", "ci_high"]
     assert out.loc["b", "micro_f1"] == 1.0 and out.loc["a", "diff_vs_b_high"] < 0
+
+
+def test_sigmoid_calibrator_is_monotone_and_bounded():
+    import numpy as np
+    import scipy.sparse as sp
+    from vnnews import models as M
+
+    rng = np.random.default_rng(0)
+    Y = rng.random((300, 20)) < 0.1
+    S = np.where(Y, 1.0, -1.0) + rng.normal(0, 0.8, Y.shape)
+    cal = M.SigmoidCalibrator(n_neg=1000).fit(S.astype(np.float32), sp.csr_matrix(Y))
+    P = cal.transform(S)
+    assert P.min() >= 0 and P.max() <= 1 and cal.a_ > 0
+    assert abs(P.mean() - Y.mean()) < 0.05

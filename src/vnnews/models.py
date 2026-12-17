@@ -197,3 +197,36 @@ def timed(fn, *args, **kwargs):
     t0 = time.perf_counter()
     res = fn(*args, **kwargs)
     return res, time.perf_counter() - t0
+
+
+class SigmoidCalibrator:
+    """Map unbounded scores (e.g. LinearSVC decision values) to [0, 1] with one
+    global Platt sigmoid, fitted on validation (score, label) cells.
+
+    All positive cells and a random sample of negatives are used; negatives are
+    re-weighted so the fitted probabilities stay on the original base rate.
+    """
+
+    def __init__(self, n_neg: int = 200_000, seed: int = 42):
+        self.n_neg, self.seed = n_neg, seed
+        self.a_, self.b_ = 1.0, 0.0
+
+    def fit(self, S: np.ndarray, Y: sp.csr_matrix) -> "SigmoidCalibrator":
+        from sklearn.linear_model import LogisticRegression
+
+        Yd = sp.csr_matrix(Y).toarray().astype(bool)
+        pos = S[Yd]
+        neg_all = S[~Yd]
+        rng = np.random.default_rng(self.seed)
+        neg = neg_all if neg_all.size <= self.n_neg else rng.choice(neg_all, size=self.n_neg, replace=False)
+        w_neg = neg_all.size / max(neg.size, 1)
+        x = np.concatenate([pos, neg]).astype(np.float64)[:, None]
+        y = np.concatenate([np.ones(pos.size), np.zeros(neg.size)])
+        w = np.concatenate([np.ones(pos.size), np.full(neg.size, w_neg)])
+        lr = LogisticRegression(C=1e4).fit(x, y, sample_weight=w)
+        self.a_, self.b_ = float(lr.coef_[0, 0]), float(lr.intercept_[0])
+        return self
+
+    def transform(self, S: np.ndarray) -> np.ndarray:
+        z = np.clip(self.a_ * S.astype(np.float64) + self.b_, -50, 50)
+        return (1.0 / (1.0 + np.exp(-z))).astype(np.float32)
