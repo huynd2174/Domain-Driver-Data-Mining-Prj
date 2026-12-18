@@ -1,3 +1,4 @@
 features,n_features,micro_f1,macro_f1,samples_f1,fit_s
-segmented words (2024 preprocessing),100000,0.5880,0.5189,0.5549,2696.9
-syllable 1-2-grams (no segmenter),300000,0.6018,0.5278,0.5636,13664.4
+"segmented words, plain TF-IDF (2024)",100000,0.5880,0.5189,0.5549,2514.3
+"segmented words, sublinear TF-IDF",100000,0.6004,0.5330,0.5664,2368.5
+"syllable 1-2-grams, sublinear TF-IDF",100000,0.6055,0.5333,0.5687,7956.5

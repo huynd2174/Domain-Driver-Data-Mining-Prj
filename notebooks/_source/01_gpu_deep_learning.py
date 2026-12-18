@@ -33,9 +33,17 @@ RUN_PHOBERT = False
 N_JOBS = os.cpu_count() or 4
 warnings.filterwarnings("ignore")
 
-if importlib.util.find_spec("underthesea") is None and not FAST_MODE:
-    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "underthesea"], capture_output=True, text=True)
-    print("pip install underthesea ->", "ok" if r.returncode == 0 else r.stderr[-300:])
+SEG_PREFER = ("vncorenlp", "underthesea", "pyvi")      # the 2024 order: VnCoreNLP, then underthesea
+if not FAST_MODE:
+    for pkg in ("underthesea", "vncorenlp"):
+        if importlib.util.find_spec(pkg) is None:
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", pkg], capture_output=True, text=True)
+            print(f"pip install {pkg} ->", "ok" if r.returncode == 0 else r.stderr[-300:])
+    import shutil
+    if shutil.which("java") is None:   # VnCoreNLP is a Java program
+        r = subprocess.run("apt-get -qq update && apt-get -qq install -y default-jre-headless", shell=True,
+                           capture_output=True, text=True)
+        print("install Java ->", "ok" if shutil.which("java") else r.stderr[-300:])
 
 for cand in [Path.cwd() / "src", Path.cwd().parent / "src", Path("/kaggle/working/src")]:
     if (cand / "vnnews").exists():
@@ -88,7 +96,7 @@ sw = legacy.load_original_stopwords(data_loader.find_file(
 orig = raw.drop_duplicates(keep="first")
 orig = orig[orig["content"].map(legacy.is_paragraph)].reset_index(drop=True)
 t0 = time.perf_counter()
-orig["preprocessed_content"] = legacy.preprocess_many(orig["content"], sw, n_jobs=N_JOBS)
+orig["preprocessed_content"] = legacy.preprocess_many(orig["content"], sw, n_jobs=N_JOBS, prefer=SEG_PREFER)
 orig["preprocessed_tags"] = orig["tags"].map(legacy.preprocess_tags)
 print(f"{len(orig):,} articles after the original filters | preprocessing {(time.perf_counter() - t0) / 60:.1f} min")
 unl = None
@@ -96,7 +104,7 @@ if test_path is not None:
     unl = data_loader.read_articles(test_path)
     if FAST_MODE:
         unl = unl.head(300).reset_index(drop=True)
-    unl["preprocessed_content"] = legacy.preprocess_many(unl["content"].fillna(""), sw, n_jobs=N_JOBS)
+    unl["preprocessed_content"] = legacy.preprocess_many(unl["content"].fillna(""), sw, n_jobs=N_JOBS, prefer=SEG_PREFER)
     print(f"unlabelled course test set: {len(unl):,} articles")
 
 # %% [markdown]

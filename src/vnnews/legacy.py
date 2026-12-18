@@ -44,10 +44,40 @@ def load_original_stopwords(path) -> Set[str]:
         return {line.strip() for line in fh if line.strip()}
 
 
+def find_vncorenlp_jar() -> Optional[str]:
+    """Locate ``VnCoreNLP-1.1.1.jar`` (the version the 2024 notebooks used) with its ``models/`` folder."""
+    import os
+    from pathlib import Path
+
+    env = os.environ.get("VNCORENLP_JAR")
+    if env and Path(env).exists():
+        return env
+    for root in ("/kaggle/input", "VnCoreNLP", "../VnCoreNLP"):
+        rp = Path(root)
+        if not rp.exists():
+            continue
+        for jar in sorted(rp.rglob("VnCoreNLP-1.1.1.jar")):
+            if (jar.parent / "models" / "wordsegmenter").exists():
+                return str(jar)
+    return None
+
+
 def get_segmenter(prefer: Sequence[str] = ("underthesea", "pyvi")):
-    """Return (name, function) of the first available Vietnamese word segmenter."""
+    """Return (name, function) of the first available Vietnamese word segmenter.
+
+    ``"vncorenlp"`` is the team's first choice in 2024 (``VnCoreNLP(jar).tokenize``); it needs Java and the
+    jar with its models. Each worker process starts its own VnCoreNLP server on a free port.
+    """
     for name in prefer:
         try:
+            if name == "vncorenlp":
+                import shutil
+                jar = find_vncorenlp_jar()
+                if jar is None or shutil.which("java") is None:
+                    continue
+                from vncorenlp import VnCoreNLP  # type: ignore
+                vc = VnCoreNLP(jar, annotators="wseg", max_heap_size="-Xmx2g")
+                return name, lambda s, _vc=vc: " ".join(t for sent in _vc.tokenize(s) for t in sent)
             if name == "underthesea":
                 from underthesea import word_tokenize  # type: ignore
                 return name, lambda s: word_tokenize(s, format="text")
@@ -73,19 +103,27 @@ def is_paragraph(content: str) -> bool:
         return len(parts) > 1
 
 
+_FALLBACK: Optional[Callable[[str], str]] = None
+
+
 def _init(seg_prefer, stopwords):
-    global _SEGMENTER, _SEGMENTER_NAME, _STOPWORDS
+    global _SEGMENTER, _SEGMENTER_NAME, _STOPWORDS, _FALLBACK
     _SEGMENTER_NAME, _SEGMENTER = get_segmenter(seg_prefer)
+    rest = [p for p in seg_prefer if p != _SEGMENTER_NAME]
+    _FALLBACK = get_segmenter(rest)[1] if rest else None
     _STOPWORDS = stopwords
 
 
 def preprocess_content(content: str) -> str:
     """Original content preprocessing (regex -> segmentation -> stopwords -> lower)."""
     text = ORIGINAL_KEEP_RE.sub(" ", content if isinstance(content, str) else "")
-    try:
+    try:                       # 2024 code: VnCoreNLP first, underthesea if it raises, raw text last
         tokens = _SEGMENTER(text).split()
     except Exception:
-        tokens = text.split()
+        try:
+            tokens = _FALLBACK(text).split() if _FALLBACK else text.split()
+        except Exception:
+            tokens = text.split()
     tokens = [t for t in tokens if t.lower() not in _STOPWORDS]
     return " ".join(tokens).lower()
 

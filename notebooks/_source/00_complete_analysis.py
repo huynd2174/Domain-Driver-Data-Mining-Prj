@@ -71,9 +71,17 @@ random.seed(SEED)
 os.environ["PYTHONHASHSEED"] = str(SEED)
 warnings.filterwarnings("ignore")
 
-if importlib.util.find_spec("underthesea") is None and not FAST_MODE:
-    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "underthesea"], capture_output=True, text=True)
-    print("pip install underthesea ->", "ok" if r.returncode == 0 else r.stderr[-300:])
+SEG_PREFER = ("vncorenlp", "underthesea", "pyvi")      # the 2024 order: VnCoreNLP, then underthesea
+if not FAST_MODE:
+    for pkg in ("underthesea", "vncorenlp"):
+        if importlib.util.find_spec(pkg) is None:
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", pkg], capture_output=True, text=True)
+            print(f"pip install {pkg} ->", "ok" if r.returncode == 0 else r.stderr[-300:])
+    import shutil
+    if shutil.which("java") is None:   # VnCoreNLP is a Java program
+        r = subprocess.run("apt-get -qq update && apt-get -qq install -y default-jre-headless", shell=True,
+                           capture_output=True, text=True)
+        print("install Java ->", "ok" if shutil.which("java") else r.stderr[-300:])
 
 for cand in [Path.cwd() / "src", Path.cwd().parent / "src", Path("/kaggle/working/src")]:
     if (cand / "vnnews").exists():
@@ -107,7 +115,7 @@ viz.set_style()
 OUT = data_loader.output_dir()
 FIG = OUT / "figures"; FIG.mkdir(exist_ok=True)
 MET = OUT / "metrics"; MET.mkdir(exist_ok=True)
-SEG_NAME, _ = legacy.get_segmenter()
+SEG_NAME, _ = legacy.get_segmenter(SEG_PREFER)
 print("vnnews", vnnews.__version__, "| FAST_MODE =", FAST_MODE, "| segmenter =", SEG_NAME, "| cpus =", N_JOBS)
 
 # %% [markdown]
@@ -153,7 +161,7 @@ print(f"exact duplicate rows dropped: {n_exact:,} | single-sentence articles dro
 
 # %%
 t0 = time.perf_counter()
-orig["preprocessed_content"] = legacy.preprocess_many(orig["content"], STOP_ORIGINAL, n_jobs=N_JOBS)
+orig["preprocessed_content"] = legacy.preprocess_many(orig["content"], STOP_ORIGINAL, n_jobs=N_JOBS, prefer=SEG_PREFER)
 orig["preprocessed_tags"] = orig["tags"].map(legacy.preprocess_tags)
 seg_time = time.perf_counter() - t0
 len_before = orig["content"].str.len().mean(); len_after = orig["preprocessed_content"].str.len().mean()
@@ -177,7 +185,7 @@ if test_path is not None:
     if SAMPLE_DOCS:
         unl = unl.head(min(SAMPLE_DOCS // 4, len(unl))).reset_index(drop=True)
     t0 = time.perf_counter()
-    unl["preprocessed_content"] = legacy.preprocess_many(unl["content"].fillna(""), STOP_ORIGINAL, n_jobs=N_JOBS)
+    unl["preprocessed_content"] = legacy.preprocess_many(unl["content"].fillna(""), STOP_ORIGINAL, n_jobs=N_JOBS, prefer=SEG_PREFER)
     print(f"unlabelled test articles: {len(unl):,} | preprocessing {time.perf_counter() - t0:.0f}s | "
           f"avg length before/after: {unl['content'].str.len().mean():,.1f} / {unl['preprocessed_content'].str.len().mean():,.1f}")
 else:

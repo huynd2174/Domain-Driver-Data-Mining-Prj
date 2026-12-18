@@ -1,0 +1,64 @@
+{
+  "source": "Kaggle private notebook huynd2174/vietnamese-news-tagging-multi-label-benchmark, Version 2 (CPU, 29,208 s, 2026-12-16)",
+  "note": "Values copied from outputs/metrics of that run, rounded to 4 decimals.",
+  "run": {
+    "fast_mode": false,
+    "seed": 42,
+    "segmenter": "underthesea",
+    "segmentation_minutes": 26.7,
+    "sklearn": "1.6.1"
+  },
+  "original_split_test_rows_with_train_copy": 26,
+  "data": {
+    "raw_rows": 99850,
+    "after_original_filters": 97942,
+    "after_dedup_merge": 97787,
+    "train": 78229,
+    "val": 9779,
+    "test": 9779,
+    "labels": 6704,
+    "tfidf_features": 100000,
+    "test_tag_coverage": 0.5283,
+    "mean_tag_in_text_share": 0.8608
+  },
+  "tag_stats": {
+    "distinct_tags_all": 160966,
+    "tags_per_article_mean": 19.97,
+    "top6704_article_coverage": 0.99847,
+    "distinct_tags_train": 146626,
+    "train_tags_used_once_share": 0.394,
+    "top6704_occurrence_share": 0.531
+  },
+  "decisions_val_micro_f1": {
+    "SGDClassifier": 0.5528,
+    "Logistic Regression": 0.4572,
+    "Multinomial NB": 0.3097,
+    "Linear SVM": 0.5857,
+    "kNN tag voting": 0.4723,
+    "Lexical match": 0.4241,
+    "Hybrid": 0.5264
+  },
+  "hybrid_weights_knn_lex_lr": [
+    0.2,
+    0.4,
+    0.4
+  ],
+  "best_model": "Linear SVM",
+  "near_duplicate_share_test": 0.153,
+  "best_micro_f1_without_near_dups": 0.5648,
+  "kmeans_cosine_silhouette_k6": 0.024,
+  "version3": {
+    "source": "Kaggle private notebook, Version 3 (CPU, 22,967 s, 2026-12-17)",
+    "hybrid_weights_knn_lex_svm": [
+      0.0,
+      0.2,
+      0.8
+    ],
+    "svm_platt_sigmoid": {
+      "a": 7.731,
+      "b": 1.552
+    },
+    "hybrid_val_micro_f1_topk_grid": 0.566,
+    "note": "base models identical to Version 2; Hybrid, bootstrap CIs and ablation are new"
+  }
+}
