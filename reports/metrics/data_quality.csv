@@ -1,0 +1,10 @@
+check,value
+rows_raw,97942
+missing_content,0
+missing_tags,0
+exact_duplicate_rows,0
+duplicate_content_groups,127
+rows_in_duplicate_content_groups,257
+conflicting_tag_groups,76
+short_docs_dropped,25
+rows_clean,97787
