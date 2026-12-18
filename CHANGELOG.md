@@ -4,9 +4,14 @@
 
 Built on the original 2024 notebooks, which are kept unchanged in `model/`.
 
+### Results of Kaggle Version 3 (17 Dec 2026)
+- Hybrid (kNN + lexical + Platt-calibrated Linear SVM) micro-F1 0.599 [0.596, 0.602] vs Linear SVM 0.588
+  [0.585, 0.591] (paired bootstrap, 300 resamples).
+- Equal-budget ablation: sublinear TF-IDF +0.012; syllable bigrams a further +0.005 at 3x training time.
+
 ### Kept from the original and re-run
 - Preprocessing of `train_data_preprocessed.ipynb`: exact-duplicate and single-sentence filtering, the
-  original character regex, word segmentation (underthesea, the team's VnCoreNLP fallback), the custom
+  original character regex, word segmentation (VnCoreNLP, the team's first choice, via the private Kaggle dataset `dataset-vncorenlp`; underthesea fallback), the custom
   stopword list, tag normalisation (`src/vnnews/legacy.py`).
 - Tag analysis of `dataset_analysis.ipynb` and its 6,704-tag label space.
 - Modelling protocol of `sol_with_ml.ipynb` (TF-IDF 100k features, One-vs-Rest SGDClassifier and

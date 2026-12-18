@@ -89,8 +89,9 @@ tag của nó với trọng số bằng bình phương độ giống. Không c�
 hình tìm các tag trong từ điển xuất hiện nguyên văn trong bài, rồi chấm điểm bằng xác suất "tag được gắn
 khi cụm từ đó xuất hiện", học trên train (có làm mượt cộng 1).
 
-**Hybrid.** Cộng có trọng số điểm của kNN, lexical và Logistic Regression. Trọng số chọn bằng grid search
-trên validation.
+**Hybrid.** Cộng có trọng số điểm của kNN, lexical và Linear SVM (điểm SVM được đưa về xác suất bằng
+Platt scaling học trên train). Trọng số chọn bằng grid search trên validation: kNN 0, lexical 0,2,
+SVM 0,8.
 
 **Chọn ngưỡng.** Mô hình cho điểm, cần quy tắc biến điểm thành quyết định: (a) một ngưỡng chung, hoặc
 (b) lấy k tag điểm cao nhất mỗi bài. Cả hai được dò trên validation, chọn cái tốt hơn rồi mới áp dụng
@@ -133,9 +134,9 @@ ngày 16/12/2026). Bảng gốc nằm trong `reports/metrics/`.
 
 | Mô hình | micro-F1 | macro-F1 | P@1 | P@5 |
 |---|---|---|---|---|
-| Linear SVM | **0,588** | **0,519** | 0,90 | 0,73 |
+| **Hybrid (kNN + lexical + SVM đã hiệu chỉnh)** | **0,599** | **0,525** | 0,90 | 0,74 |
+| Linear SVM | 0,588 | 0,519 | 0,90 | 0,73 |
 | SGDClassifier | 0,556 | 0,467 | 0,85 | 0,68 |
-| Hybrid v2 (kNN + lexical + LR) | 0,527 | 0,408 | 0,86 | 0,68 |
 | kNN tag voting | 0,475 | 0,384 | 0,84 | 0,60 |
 | Logistic Regression | 0,458 | 0,327 | 0,81 | 0,63 |
 | Lexical match | 0,425 | 0,358 | 0,70 | 0,54 |
@@ -152,8 +153,10 @@ Cách đọc nhanh:
   cũng thấp (mô hình tốt nhất: 0,32).
 * Rò rỉ do bài trùng y hệt trong cách chia cũ nhỏ (26 bài, 0,27 % tập test). Bài gần trùng (cosine ≥ 0,9)
   chiếm 15,3 %; bỏ chúng đi thì SVM còn 0,565.
-* Thí nghiệm phụ: TF-IDF âm tiết 1-2 gram (300k đặc trưng) được 0,602 so với 0,588 của tách từ, nhưng
-  huấn luyện lâu gấp 5 lần và đổi hai thứ cùng lúc; bản mới so sánh lại với cùng 100k đặc trưng.
+* Hybrid 0,599 [0,596; 0,602] cao hơn SVM 0,588 [0,585; 0,591], hai khoảng tin cậy bootstrap không
+  chồng nhau. Phần lợi đến từ việc thêm lexical vào SVM (trọng số kNN được chọn là 0).
+* Ablation cùng 100k đặc trưng, mỗi lần đổi một thứ: TF-IDF sublinear tăng 0,588 → 0,600 mà không tốn
+  thêm thời gian; bỏ tách từ, dùng âm tiết 1-2 gram chỉ thêm 0,005 (0,606) nhưng lâu gấp 3 lần.
 * Số liệu CNN 0,448 năm 2024 không so sánh được vì ngưỡng dò trên tập test; notebook GPU chưa chạy nên
   chưa có số CNN mới.
 
@@ -237,9 +240,10 @@ bằng xác suất "tag được gán khi cụm từ đó xuất hiện", ước
 cho biết tag nào chỉ cần khớp chuỗi.
 
 **12. Hybrid được trộn như thế nào? Có overfit không?**
-Tổng có trọng số của điểm kNN, lexical và LR (cùng thang [0, 1]). Trọng số chọn bằng grid search trên
-validation, không nhìn test. Chỉ 3 tham số nên rủi ro overfit thấp; khoảng tin cậy trên test cho biết
-mức chênh có thật hay không.
+Tổng có trọng số của điểm kNN, lexical và SVM (SVM được Platt scaling về thang [0, 1]). Trọng số chọn
+bằng grid search trên validation, không nhìn test. Chỉ 3 tham số nên rủi ro overfit thấp. Bootstrap
+trên test: hybrid 0,599 [0,596; 0,602] so với SVM 0,588 [0,585; 0,591], không chồng nhau. Bản trước
+trộn LR thay vì SVM thì thua SVM đơn lẻ (0,527), nên mình đổi sang SVM.
 
 **13. Làm sao biết mô hình A tốt hơn B thật sự hay do may mắn?**
 Bootstrap theo bài trên tập test: lấy mẫu lại bài 300 lần, mọi mô hình dùng cùng các mẫu, tính khoảng
@@ -249,7 +253,8 @@ không chứa 0 thì chênh lệch đáng tin.
 **14. Tách từ tiếng Việt có cần không?**
 Nhóm dùng VnCoreNLP/underthesea vì tiếng Việt viết cách theo âm tiết. Mình giữ bước này và thêm thí
 nghiệm ablation: so với TF-IDF âm tiết 1-2 gram không tách từ, xem tách từ (bước tốn thời gian nhất) có
-cải thiện kết quả không. Đây là kiểu câu hỏi "chi phí có xứng với lợi ích" mà doanh nghiệp quan tâm.
+cải thiện kết quả không. Kết quả: âm tiết chỉ hơn 0,005 (0,606 so với 0,600) nhưng lâu gấp 3 lần, nên
+tách từ không phải chỗ còn lỗi. Đây là kiểu câu hỏi "chi phí có xứng với lợi ích" mà doanh nghiệp quan tâm.
 
 **15. Vì sao không dùng PhoBERT ngay?**
 Cần GPU và thời gian huấn luyện dài cho 6.704 đầu ra; mục tiêu trước hết là giao thức đánh giá đúng và

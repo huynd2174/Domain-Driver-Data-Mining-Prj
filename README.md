@@ -15,10 +15,11 @@ a data audit, extended EDA, stronger models and error analysis.
 
 **Headline.** The 2024 code was re-run and reproduces its reported scores (Logistic Regression micro-F1
 0.335 vs 0.334 reported). Under a leakage-controlled protocol with decisions tuned on validation, the
-best model, a One-vs-Rest Linear SVM on the team's original preprocessing, reaches **micro-F1 0.588 and
-macro-F1 0.519** on 6,704 tags, against 0.320 / 0.171 for the 2024 Logistic Regression setup on the same
-split. Most of the gain comes from choosing the decision threshold on validation instead of using
-`predict()`.
+best single model, a One-vs-Rest Linear SVM on the team's original preprocessing, reaches **micro-F1 0.588
+and macro-F1 0.519** on 6,704 tags, against 0.320 / 0.171 for the 2024 Logistic Regression setup on the
+same split. Blending it with a lexical phrase matcher raises micro-F1 to **0.599** (95% bootstrap CI
+0.596–0.602, not overlapping the SVM's). Most of the gain comes from choosing the decision threshold on
+validation instead of using `predict()`.
 
 ## Table of contents
 
@@ -135,7 +136,9 @@ The original preprocessing is the base and is applied unchanged (`src/vnnews/leg
 
 1. Drop exact duplicates and articles with a single sentence (`underthesea.sent_tokenize`).
 2. Keep Vietnamese letters, digits and spaces with the team's original regex; lowercase.
-3. Word segmentation: VnCoreNLP in 2024; here its underthesea fallback (VnCoreNLP needs a Java server).
+3. Word segmentation: VnCoreNLP as in 2024 when its jar is attached (Kaggle dataset `dataset-vncorenlp`, Java
+   installed by the notebook), otherwise the team's underthesea fallback. Results up to Kaggle Version 3 used
+   the underthesea fallback; Version 4 uses VnCoreNLP.
 4. Remove the team's custom stopword list (`vietnamese-stopwords/vietnamese-stopwords-dash-custom.txt`).
 5. Tags: lowercase, strip, spaces to `_` so they match segmented words.
 
@@ -153,7 +156,7 @@ groups with the union of their tags, and removal of stubs under 20 words.
 | Linear SVM (OvR) | Hinge loss, C = 0.5 | new |
 | kNN tag voting | Tags of the 30 most similar training articles, weighted by similarity² | new |
 | Lexical matcher | Tags that appear as phrases in the text, scored by P(tag assigned \| phrase occurs) on train | new |
-| Hybrid | Blend of kNN, lexical and Platt-calibrated Linear SVM scores, weights chosen on validation (Version 2 blended LR instead and lost to SVM alone) | new |
+| Hybrid | Blend of kNN, lexical and Platt-calibrated Linear SVM scores, weights chosen on validation (an earlier version blended LR instead and lost to SVM alone) | new |
 | TextCNN / PhoBERT | GPU notebook, not executed yet | original architecture / new |
 
 One-vs-Rest over 6,704 labels is trained in streamed chunks that keep only the score columns
@@ -184,9 +187,9 @@ test scored once; 6,704 tags, 9,779 test articles):
 
 | Model | Decision | micro-F1 | macro-F1 | samples-F1 | Precision | Recall | P@1 | P@5 | Fit (s) |
 |---|---|---|---|---|---|---|---|---|---|
-| **Linear SVM** | threshold | **0.588** | **0.519** | **0.555** | 0.567 | 0.610 | 0.897 | 0.728 | 2,697 |
+| **Hybrid (kNN + lexical + calibrated SVM)** | threshold | **0.599** | **0.525** | **0.567** | 0.577 | 0.623 | 0.898 | 0.737 | – |
+| Linear SVM | threshold | 0.588 | 0.519 | 0.555 | 0.567 | 0.610 | 0.897 | 0.728 | 2,514 |
 | SGDClassifier | threshold | 0.556 | 0.467 | 0.530 | 0.537 | 0.576 | 0.853 | 0.678 | 782 |
-| Hybrid (kNN + lexical + LR, v2) | threshold | 0.527 | 0.408 | 0.491 | 0.507 | 0.550 | 0.864 | 0.684 | – |
 | kNN tag voting | threshold | 0.475 | 0.384 | 0.439 | 0.458 | 0.494 | 0.836 | 0.601 | 103 |
 | Logistic Regression | top-10 | 0.458 | 0.327 | 0.443 | 0.471 | 0.446 | 0.812 | 0.626 | 4,059 |
 | Lexical match | top-13 | 0.425 | 0.358 | 0.408 | 0.385 | 0.474 | 0.697 | 0.542 | 88 |
@@ -197,10 +200,23 @@ test scored once; 6,704 tags, 9,779 test articles):
 
 ![Model benchmark](reports/figures/reported_model_benchmark.png)
 
-**Ablation (Linear SVM).** Syllable 1-2-grams without the segmenter (300k features, sublinear TF-IDF)
-reached micro-F1 0.602 vs 0.588 for the original segmented words (100k features), but took 3.8 h to train
-instead of 45 min and changed two things at once. The notebook now compares both at the same 100k
-budget, one change at a time.
+**Is the hybrid really better?** A paired bootstrap over test articles (300 resamples) gives the hybrid
+0.599 [0.596, 0.602] and Linear SVM 0.588 [0.585, 0.591]; the intervals do not overlap. The weights
+chosen on validation were kNN 0.0, lexical 0.2, calibrated SVM 0.8, so the gain comes from adding the
+lexical matcher to the SVM, not from kNN. Every model beats the 2024 decision rule with an interval for
+the difference that excludes 0 (hybrid vs LR at p ≥ 0.5: +0.275 to +0.283), except Multinomial NB.
+
+**Ablation (Linear SVM, same 100k feature budget, one change at a time):**
+
+| Text representation | micro-F1 | macro-F1 | Fit (s) |
+|---|---|---|---|
+| Segmented words, plain TF-IDF (2024) | 0.588 | 0.519 | 2,514 |
+| Segmented words, sublinear TF-IDF | 0.600 | 0.533 | 2,369 |
+| Syllable 1-2-grams, sublinear TF-IDF | 0.606 | 0.533 | 7,957 |
+
+Sublinear term frequency alone adds +0.012 at no cost. Dropping word segmentation for syllable
+bigrams adds only +0.005 more and triples training time, so segmentation is not where the remaining
+error is.
 
 ![F1 by tag frequency](reports/figures/reported_f1_by_frequency.png)
 
@@ -227,7 +243,8 @@ Figures are in [`reports/figures/`](reports/figures) and metric tables in
    1.4–2.6 tags per article (precision 0.81–0.90, recall 0.12–0.20). Tuning one global threshold on
    validation lifts SGD from 0.218 to 0.556 micro-F1.
 3. A Linear SVM on the team's original preprocessing is the best single model (0.588 micro-F1, 0.519
-   macro-F1) and is strongest on rare tags.
+   macro-F1) and is strongest on rare tags. Adding the lexical matcher on top (hybrid) gives 0.599, a
+   small but statistically clear gain; sublinear TF-IDF gives a similar +0.012 for free.
 4. Editors' tags are mostly extractive (86 %), but simple phrase matching (0.425) is far behind learned
    models because many matching phrases are not tagged.
 5. Leakage through exact duplicates in the old split was small (0.27 % of test); near-duplicates are more
@@ -247,9 +264,9 @@ Figures are in [`reports/figures/`](reports/figures) and metric tables in
 
 * Tags are free-text editor keywords, not a curated taxonomy; near-synonyms count as different labels.
 * Only the 6,704 most frequent tags are modelled, so recall against all gold tags has a ceiling.
-* One random split without confidence intervals; differences of a few thousandths are not meaningful.
-* VnCoreNLP was replaced by its underthesea fallback, so preprocessed text is close to, not identical
-  with, the 2024 CSVs.
+* One random split. Bootstrap intervals cover test-set sampling only, not split or seed variation.
+* Kaggle Versions 2–3 used the underthesea fallback instead of VnCoreNLP, so their preprocessed text is close
+  to, not identical with, the 2024 CSVs. The ablation suggests segmentation choice moves micro-F1 by under 0.01.
 * The course test file is unlabelled; results are not comparable to the 2024 class leaderboard.
 * No publication dates, so no time-based split.
 
@@ -262,7 +279,7 @@ Figures are in [`reports/figures/`](reports/figures) and metric tables in
 ## 17. How to run
 
 **Kaggle (recommended).** Create a notebook from `notebooks/00_complete_analysis.ipynb`, add the dataset
-`phngkhinguyn/dddm-dataset-public`, turn Internet on (to install underthesea), then *Save Version →
+`phngkhinguyn/dddm-dataset-public` (and optionally a dataset holding `VnCoreNLP-1.1.1.jar` with its `models/`), turn Internet on (to install underthesea, vncorenlp and Java), then *Save Version →
 Save & Run All*. The notebook finds the data under `/kaggle/input` and writes to
 `/kaggle/working/outputs`. A full CPU run takes a few hours; set `VNNEWS_FAST=1` for a quick sample run.
 Step-by-step guide: [docs/kaggle_guide.md](docs/kaggle_guide.md).
