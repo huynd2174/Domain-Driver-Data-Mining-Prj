@@ -1,0 +1,3 @@
+model,subset_accuracy,samples_f1,macro_f1 (all labels),micro_f1,hamming_loss,fit_s,2024 reported micro_f1
+SGDClassifier (2024 config),0.0023,0.1766,0.0865,0.2200,0.0014,1103.0,0.2141
+LogisticRegression (2024 config),0.0027,0.2729,0.1910,0.3383,0.0013,3807.5,0.334

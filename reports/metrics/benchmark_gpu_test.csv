@@ -1,0 +1,2 @@
+model,decision (tuned on val),epochs_run,fit_min,micro_precision,micro_recall,micro_f1,macro_f1,weighted_f1,samples_f1,jaccard_samples,hamming_loss,subset_accuracy,avg_pred_tags,labels_ever_predicted,recall_vs_all_gold,P@1,R@1,P@5,R@5,P@10,R@10
+TextCNN (2024 architecture),threshold=0.129,21,51.1,0.4031,0.4395,0.42053,0.3167,0.3813,0.3695,0.2469,0.0019,0.0001,11.4987,0.8771,0.2322,0.7069,0.0719,0.5290,0.2557,0.4033,0.3795
