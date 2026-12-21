@@ -32,9 +32,15 @@ def main() -> None:
              rep.loc["SGDClassifier (2024 config)", "micro_f1"], bench.loc["SGDClassifier", "micro_f1"]),
             ("Logistic Regression", rep.loc["LogisticRegression (2024 config)", "2024 reported micro_f1"],
              rep.loc["LogisticRegression (2024 config)", "micro_f1"], bench.loc["Logistic Regression", "micro_f1"])]
-    fig, ax = plt.subplots(figsize=(8, 3.6))
+    cnn_rep, gpu = MET / "cnn_original_reproduction.csv", MET / "benchmark_gpu_test.csv"
+    if cnn_rep.exists() and gpu.exists():  # GPU notebook results, when available
+        c = pd.read_csv(cnn_rep, index_col="run").loc["CNN ver1"]
+        g = pd.read_csv(gpu, index_col="model")
+        rows.append(("TextCNN (ver1)", c["2024 reported micro_f1"], c["micro_f1"], g["micro_f1"].iloc[0]))
+        bench = pd.concat([bench, g.rename(index=lambda m: "TextCNN (GPU)")[["micro_f1", "macro_f1"]]])
+    fig, ax = plt.subplots(figsize=(8, 1.4 + 1.1 * len(rows)))
     y = np.arange(len(rows)); h = 0.26
-    labels = ["2024 reported", "2024 code re-run", "fixed protocol, tuned decision"]
+    labels = ["2024 reported", "2024 code re-run", "fixed protocol, tuned on validation"]
     for i, lab in enumerate(labels):
         vals = [r[i + 1] for r in rows]
         ax.barh(y + (1 - i) * h, vals, height=h - 0.03, color=viz.PALETTE[i], label=lab)

@@ -1,10 +1,10 @@
 model,micro_f1,ci_low,ci_high,diff_vs_Logistic Regression @2024 decision_low,diff_vs_Logistic Regression @2024 decision_high
-Popularity (dummy),0.0251,0.0242,0.0261,-0.2995,-0.2899
-SGDClassifier,0.5557,0.5524,0.5590,0.2318,0.2397
-Logistic Regression,0.4579,0.4546,0.4615,0.1344,0.1422
-Multinomial NB,0.3125,0.3092,0.3161,-0.0114,-0.0035
-Linear SVM,0.5880,0.5848,0.5912,0.2635,0.2722
-kNN tag voting,0.4754,0.4715,0.4792,0.1517,0.1593
-Lexical match,0.4247,0.4215,0.4284,0.0994,0.1103
-Hybrid,0.5990,0.5957,0.6022,0.2748,0.2832
-Logistic Regression @2024 decision,0.3198,0.3151,0.3246,,
+Popularity (dummy),0.0251,0.0243,0.0261,-0.3031,-0.2943
+SGDClassifier,0.5562,0.5531,0.5595,0.2282,0.2359
+Logistic Regression,0.4603,0.4569,0.4636,0.1327,0.1402
+Multinomial NB,0.3077,0.3042,0.3111,-0.0200,-0.0123
+Linear SVM,0.5882,0.5849,0.5916,0.2599,0.2683
+kNN tag voting,0.4745,0.4706,0.4784,0.1467,0.1545
+Lexical match,0.4247,0.4215,0.4284,0.0957,0.1063
+Hybrid,0.5994,0.5959,0.6023,0.2708,0.2796
+Logistic Regression @2024 decision,0.3238,0.3193,0.3286,,

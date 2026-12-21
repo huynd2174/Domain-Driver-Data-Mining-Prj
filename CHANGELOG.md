@@ -4,6 +4,12 @@
 
 Built on the original 2024 notebooks, which are kept unchanged in `model/`.
 
+### Results of Kaggle CPU Version 4 and GPU Version 1 (18 Dec 2026)
+- CPU Version 4 used VnCoreNLP like 2024 (9.2 min segmentation): hybrid 0.599 [0.596, 0.602], Linear SVM
+  0.588; original re-run SGD 0.220 / LR 0.338 (2024: 0.214 / 0.334); knowledge-mining check fixed (0 % -> 67 %).
+- GPU: CNN ver1 re-run 0.448 (2024: 0.448), ver2 0.413 (2024: 0.423); same TextCNN under the fixed
+  protocol 0.421 [0.416, 0.424].
+
 ### Results of Kaggle Version 3 (17 Dec 2026)
 - Hybrid (kNN + lexical + Platt-calibrated Linear SVM) micro-F1 0.599 [0.596, 0.602] vs Linear SVM 0.588
   [0.585, 0.591] (paired bootstrap, 300 resamples).

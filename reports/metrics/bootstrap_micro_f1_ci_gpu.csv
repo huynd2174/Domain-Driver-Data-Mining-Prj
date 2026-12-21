@@ -1,0 +1,2 @@
+model,micro_f1,ci_low,ci_high
+TextCNN (2024 architecture),0.42053,0.4163,0.4245

@@ -8,18 +8,21 @@ a data audit, extended EDA, stronger models and error analysis.
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue) ![scikit-learn](https://img.shields.io/badge/scikit--learn-1.3%2B-orange)
 
 > **Status.** Original course project: December 2024 (team of three). Upgrade: December 2026 (this branch).
-> Every number below comes from a full run of `notebooks/00_complete_analysis.ipynb` on Kaggle (CPU, all
-> 99,850 articles, 8.1 hours, private notebook, Version 2 of 16 Dec 2026). Tables:
-> [`reports/metrics/`](reports/metrics). The GPU notebook (TextCNN, PhoBERT) has **not** been executed and
-> reports no results.
+> Every number below comes from full runs on Kaggle (private notebooks, 18 Dec 2026):
+> `notebooks/00_complete_analysis.ipynb` on CPU (all 99,850 articles of the public training file, VnCoreNLP
+> segmentation as in 2024, 9.4 hours, Version 4) and `notebooks/01_gpu_deep_learning.ipynb` on a T4 GPU
+> (3.6 hours, Version 1). Tables: [`reports/metrics/`](reports/metrics). PhoBERT (off by default) has not
+> been run and reports no results.
 
 **Headline.** The 2024 code was re-run and reproduces its reported scores (Logistic Regression micro-F1
-0.335 vs 0.334 reported). Under a leakage-controlled protocol with decisions tuned on validation, the
+0.338 vs 0.334 reported; CNN ver1 0.448 vs 0.448). Under a leakage-controlled protocol with decisions tuned on validation, the
 best single model, a One-vs-Rest Linear SVM on the team's original preprocessing, reaches **micro-F1 0.588
-and macro-F1 0.519** on 6,704 tags, against 0.320 / 0.171 for the 2024 Logistic Regression setup on the
+and macro-F1 0.519** on 6,704 tags, against 0.324 / 0.174 for the 2024 Logistic Regression setup on the
 same split. Blending it with a lexical phrase matcher raises micro-F1 to **0.599** (95% bootstrap CI
 0.596–0.602, not overlapping the SVM's). Most of the gain comes from choosing the decision threshold on
-validation instead of using `predict()`.
+validation instead of using `predict()`. The team's TextCNN, re-evaluated under the same protocol, reaches
+0.421: the reported 0.448 was helped by tuning its threshold on the test split, and the CNN stays well
+behind the linear models.
 
 ## Table of contents
 
@@ -137,8 +140,8 @@ The original preprocessing is the base and is applied unchanged (`src/vnnews/leg
 1. Drop exact duplicates and articles with a single sentence (`underthesea.sent_tokenize`).
 2. Keep Vietnamese letters, digits and spaces with the team's original regex; lowercase.
 3. Word segmentation: VnCoreNLP as in 2024 when its jar is attached (Kaggle dataset `dataset-vncorenlp`, Java
-   installed by the notebook), otherwise the team's underthesea fallback. Results up to Kaggle Version 3 used
-   the underthesea fallback; Version 4 uses VnCoreNLP.
+   installed by the notebook), otherwise the team's underthesea fallback. Kaggle Versions 2–3 used
+   the underthesea fallback; Version 4 (the numbers below) uses VnCoreNLP, 9.2 minutes for all articles.
 4. Remove the team's custom stopword list (`vietnamese-stopwords/vietnamese-stopwords-dash-custom.txt`).
 5. Tags: lowercase, strip, spaces to `_` so they match segmented words.
 
@@ -157,7 +160,8 @@ groups with the union of their tags, and removal of stubs under 20 words.
 | kNN tag voting | Tags of the 30 most similar training articles, weighted by similarity² | new |
 | Lexical matcher | Tags that appear as phrases in the text, scored by P(tag assigned \| phrase occurs) on train | new |
 | Hybrid | Blend of kNN, lexical and Platt-calibrated Linear SVM scores, weights chosen on validation (an earlier version blended LR instead and lost to SVM alone) | new |
-| TextCNN / PhoBERT | GPU notebook, not executed yet | original architecture / new |
+| TextCNN | 2024 architecture (Embedding 50, Conv1D 256, max-pool, Dense 256), GPU notebook; early stopping and threshold on validation | original |
+| PhoBERT | GPU notebook, off by default, not run | new |
 
 One-vs-Rest over 6,704 labels is trained in streamed chunks that keep only the score columns
 (`OvRLinear.fit_score`), so the full benchmark fits in Kaggle's CPU memory.
@@ -179,43 +183,56 @@ One-vs-Rest over 6,704 labels is trained in streamed chunks that keep only the s
 
 | Model | 2024 reported micro-F1 | Re-run micro-F1 | Re-run macro-F1 | Re-run samples-F1 |
 |---|---|---|---|---|
-| SGDClassifier | 0.214 | 0.218 | 0.086 | 0.175 |
-| Logistic Regression | 0.334 | 0.335 | 0.187 | 0.270 |
+| SGDClassifier | 0.214 | 0.220 | 0.087 | 0.177 |
+| Logistic Regression | 0.334 | 0.338 | 0.191 | 0.273 |
+
+**2024 CNN notebooks, re-run exactly** (GPU; 90/10 split, 30 epochs, threshold swept on the test split as
+in 2024; [`cnn_original_reproduction.csv`](reports/metrics/cnn_original_reproduction.csv)):
+
+| Run | Best threshold (on test) | 2024 micro-F1 | Re-run micro-F1 | 2024 macro-F1 | Re-run macro-F1 |
+|---|---|---|---|---|---|
+| CNN ver1 (6,704 tags) | 0.20 | 0.448 | 0.448 | 0.362 | 0.337 |
+| CNN ver2 (K-Means sample, 10,214 tags) | 0.15 | 0.423 | 0.413 | 0.300 | 0.292 |
 
 **Fixed protocol** (de-duplicated 80/10/10 split, train-only vocabulary, decision tuned on validation,
 test scored once; 6,704 tags, 9,779 test articles):
 
 | Model | Decision | micro-F1 | macro-F1 | samples-F1 | Precision | Recall | P@1 | P@5 | Fit (s) |
 |---|---|---|---|---|---|---|---|---|---|
-| **Hybrid (kNN + lexical + calibrated SVM)** | threshold | **0.599** | **0.525** | **0.567** | 0.577 | 0.623 | 0.898 | 0.737 | – |
-| Linear SVM | threshold | 0.588 | 0.519 | 0.555 | 0.567 | 0.610 | 0.897 | 0.728 | 2,514 |
-| SGDClassifier | threshold | 0.556 | 0.467 | 0.530 | 0.537 | 0.576 | 0.853 | 0.678 | 782 |
-| kNN tag voting | threshold | 0.475 | 0.384 | 0.439 | 0.458 | 0.494 | 0.836 | 0.601 | 103 |
-| Logistic Regression | top-10 | 0.458 | 0.327 | 0.443 | 0.471 | 0.446 | 0.812 | 0.626 | 4,059 |
-| Lexical match | top-13 | 0.425 | 0.358 | 0.408 | 0.385 | 0.474 | 0.697 | 0.542 | 88 |
-| Multinomial NB | top-12 | 0.312 | 0.183 | 0.301 | 0.294 | 0.334 | 0.553 | 0.413 | 404 |
-| Popularity (dummy) | threshold | 0.025 | 0.000 | 0.024 | 0.020 | 0.033 | 0.075 | 0.035 | 0 |
-| *Logistic Regression, 2024 rule (p ≥ 0.5)* | untuned | 0.320 | 0.171 | 0.255 | 0.809 | 0.199 | | | |
-| *SGDClassifier, 2024 rule (score > 0)* | untuned | 0.218 | 0.086 | 0.174 | 0.903 | 0.124 | | | |
+| **Hybrid (kNN + lexical + calibrated SVM)** | threshold | **0.599** | **0.526** | **0.567** | 0.577 | 0.623 | 0.899 | 0.737 | – |
+| Linear SVM | threshold | 0.588 | 0.519 | 0.555 | 0.568 | 0.610 | 0.900 | 0.728 | 2,825 |
+| SGDClassifier | threshold | 0.556 | 0.469 | 0.530 | 0.537 | 0.577 | 0.859 | 0.680 | 836 |
+| kNN tag voting | threshold | 0.475 | 0.383 | 0.438 | 0.457 | 0.493 | 0.834 | 0.600 | 126 |
+| Logistic Regression | top-10 | 0.460 | 0.331 | 0.445 | 0.473 | 0.448 | 0.816 | 0.630 | 4,198 |
+| Lexical match | top-13 | 0.425 | 0.358 | 0.408 | 0.385 | 0.474 | 0.697 | 0.542 | 87 |
+| TextCNN (2024 architecture, GPU) | threshold | 0.421 | 0.317 | 0.370 | 0.403 | 0.440 | 0.707 | 0.529 | 3,066 |
+| Multinomial NB | top-12 | 0.308 | 0.176 | 0.296 | 0.289 | 0.329 | 0.543 | 0.405 | 406 |
+| Popularity (dummy) | threshold | 0.025 | 0.000 | 0.024 | 0.020 | 0.033 | 0.076 | 0.035 | 0 |
+| *Logistic Regression, 2024 rule (p ≥ 0.5)* | untuned | 0.324 | 0.174 | 0.259 | 0.814 | 0.202 | | | |
+| *SGDClassifier, 2024 rule (score > 0)* | untuned | 0.220 | 0.086 | 0.175 | 0.902 | 0.125 | | | |
+
+The TextCNN row comes from the GPU notebook on the same de-duplicated split (early stopping after 21
+epochs, 95% CI 0.416–0.424).
 
 ![Model benchmark](reports/figures/reported_model_benchmark.png)
 
 **Is the hybrid really better?** A paired bootstrap over test articles (300 resamples) gives the hybrid
-0.599 [0.596, 0.602] and Linear SVM 0.588 [0.585, 0.591]; the intervals do not overlap. The weights
+0.599 [0.596, 0.602] and Linear SVM 0.588 [0.585, 0.592]; the intervals do not overlap. The weights
 chosen on validation were kNN 0.0, lexical 0.2, calibrated SVM 0.8, so the gain comes from adding the
 lexical matcher to the SVM, not from kNN. Every model beats the 2024 decision rule with an interval for
-the difference that excludes 0 (hybrid vs LR at p ≥ 0.5: +0.275 to +0.283), except Multinomial NB.
+the difference that excludes 0 (hybrid vs LR at p ≥ 0.5: +0.271 to +0.280), except Multinomial NB, which is
+significantly worse.
 
 **Ablation (Linear SVM, same 100k feature budget, one change at a time):**
 
 | Text representation | micro-F1 | macro-F1 | Fit (s) |
 |---|---|---|---|
-| Segmented words, plain TF-IDF (2024) | 0.588 | 0.519 | 2,514 |
-| Segmented words, sublinear TF-IDF | 0.600 | 0.533 | 2,369 |
-| Syllable 1-2-grams, sublinear TF-IDF | 0.606 | 0.533 | 7,957 |
+| Segmented words (VnCoreNLP), plain TF-IDF (2024) | 0.588 | 0.519 | 2,825 |
+| Segmented words (VnCoreNLP), sublinear TF-IDF | 0.602 | 0.535 | 3,063 |
+| Syllable 1-2-grams, sublinear TF-IDF | 0.606 | 0.533 | 10,747 |
 
-Sublinear term frequency alone adds +0.012 at no cost. Dropping word segmentation for syllable
-bigrams adds only +0.005 more and triples training time, so segmentation is not where the remaining
+Sublinear term frequency alone adds +0.014 at almost no cost. Dropping word segmentation for syllable
+bigrams adds only +0.003 more and takes 3.5 times as long to train, so segmentation is not where the remaining
 error is.
 
 ![F1 by tag frequency](reports/figures/reported_f1_by_frequency.png)
@@ -232,23 +249,29 @@ Figures are in [`reports/figures/`](reports/figures) and metric tables in
   (P(tagged | word in text) = 0.12 for "năm").
 * **Vocabulary ceiling:** only 52.8 % of test tags are inside the 6,704-tag vocabulary, so recall
   against all gold tags is 0.32 for the best model even though in-vocabulary recall is 0.61.
-* **Near-duplicates:** 15.3 % of test articles have a training article with cosine ≥ 0.9 (re-published
-  stories). Without them Linear SVM scores 0.565 micro-F1 instead of 0.588, so near-duplicates inflate
+* **Near-duplicates:** 16.3 % of test articles have a training article with cosine ≥ 0.9 (re-published
+  stories). Without them the hybrid scores 0.578 micro-F1 instead of 0.599, so near-duplicates inflate
   the score a little but do not explain it.
 
 ## 13. Key findings
 
-1. The 2024 notebooks are reproducible: re-running them gives micro-F1 within 0.004 of the reported values.
+1. The 2024 notebooks are reproducible: re-running them gives micro-F1 within 0.006 of the reported values
+   for SGD and LR, 0.448 vs 0.448 for CNN ver1 and 0.413 vs 0.423 for CNN ver2.
 2. The 2024 models were held back by the decision rule, not by the model class: `predict()` keeps only
    1.4–2.6 tags per article (precision 0.81–0.90, recall 0.12–0.20). Tuning one global threshold on
-   validation lifts SGD from 0.218 to 0.556 micro-F1.
+   validation lifts SGD from 0.220 to 0.556 micro-F1.
 3. A Linear SVM on the team's original preprocessing is the best single model (0.588 micro-F1, 0.519
    macro-F1) and is strongest on rare tags. Adding the lexical matcher on top (hybrid) gives 0.599, a
    small but statistically clear gain; sublinear TF-IDF gives a similar +0.012 for free.
 4. Editors' tags are mostly extractive (86 %), but simple phrase matching (0.425) is far behind learned
    models because many matching phrases are not tagged.
 5. Leakage through exact duplicates in the old split was small (0.27 % of test); near-duplicates are more
-   common (15 %) and are reported separately.
+   common (16 %) and are reported separately.
+6. The 2024 CNN's 0.448 was optimistic: with early stopping and the threshold chosen on validation the
+   same architecture scores 0.421 (P@1 0.71), below SGD, SVM and the hybrid, after 51 GPU minutes of training.
+7. The 2024 "knowledge mining" check (do person names in an article appear among its tags?) reported 0 %
+   because it compared single characters with tags. Fixed, 67 % of sampled articles that mention a person
+   have that name as a tag ([`knowledge_mining_person_names.csv`](reports/metrics/knowledge_mining_person_names.csv)).
 
 ## 14. Recommendations
 
@@ -265,14 +288,15 @@ Figures are in [`reports/figures/`](reports/figures) and metric tables in
 * Tags are free-text editor keywords, not a curated taxonomy; near-synonyms count as different labels.
 * Only the 6,704 most frequent tags are modelled, so recall against all gold tags has a ceiling.
 * One random split. Bootstrap intervals cover test-set sampling only, not split or seed variation.
-* Kaggle Versions 2–3 used the underthesea fallback instead of VnCoreNLP, so their preprocessed text is close
-  to, not identical with, the 2024 CSVs. The ablation suggests segmentation choice moves micro-F1 by under 0.01.
+* Versions 2–3 used the underthesea fallback; Version 4 uses VnCoreNLP like 2024. Headline numbers moved by
+  under 0.005 between the two segmenters.
+* Some error-analysis examples (false-positive counts per tag) were read from Version 2 logs.
 * The course test file is unlabelled; results are not comparable to the 2024 class leaderboard.
 * No publication dates, so no time-based split.
 
 ## 16. Future work
 
-* Run the GPU notebook (TextCNN with the 2024 architecture, PhoBERT) under the fixed protocol.
+* Run PhoBERT (already in the GPU notebook, off by default) under the fixed protocol.
 * Canonicalise tags (synonyms, abbreviations) before training.
 * Keyphrase extraction for tags outside the vocabulary; per-label thresholds for frequent tags.
 
@@ -311,7 +335,7 @@ Edit `notebooks/_source/*.py` and rebuild the notebooks with `python scripts/bui
 ├── notebook_html_view/         # original HTML exports (unchanged)
 ├── notebooks/
 │   ├── 00_complete_analysis.ipynb   # CPU, Run All: Parts A–E
-│   ├── 01_gpu_deep_learning.ipynb   # GPU: TextCNN + optional PhoBERT (not yet run)
+│   ├── 01_gpu_deep_learning.ipynb   # GPU: 2024 CNN re-runs + TextCNN on fixed protocol (+ optional PhoBERT)
 │   └── _source/                     # percent-format sources of both notebooks
 ├── src/vnnews/                 # data loading, text, labels, dataset, legacy port, models, evaluation, viz
 ├── scripts/                    # notebook builder, synthetic data generator

@@ -1,0 +1,6 @@
+,2024 code,fixed check
+articles in sample,1078,1078
+articles with a person name in the text,936,936
+articles where a name is also a tag,0,627
+% of articles with a name where a name is a tag,0.0,66.99
+% of all extracted names that are tags,,29.94

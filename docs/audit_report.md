@@ -63,5 +63,5 @@ still missing.
 * Issue 1 (duplicates): after the original filters, 127 normalised duplicate groups (257 articles) remained;
   26 test articles of the original split (0.27 %) had an identical copy in training. Small.
 * Issues 3–4 (threshold): the largest effect. With the same split and model, a validation-tuned threshold
-  takes SGD from 0.218 to 0.556 micro-F1 and LR from 0.320 to 0.458.
+  takes SGD from 0.220 to 0.556 micro-F1 and LR from 0.324 to 0.460 (Kaggle Version 4).
 * Issue 8: the README now lists only models that exist in the code (Linear SVM was added for real).
